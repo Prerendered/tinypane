@@ -1,1 +1,226 @@
 // Runs the real Core executable.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tinypane_core::constants::data_folder::{DATA_FOLDER_VARIABLE, INSTANCE_LOCK_FILE_NAME};
+use tinypane_core::platform::build_platform;
+
+use crate::tools::temp_data_folder::TempDataFolder;
+
+const CORE_BINARY: &str = env!("CARGO_BIN_EXE_tinypane-core");
+const RETRY_LIMIT: Duration = Duration::from_secs(5);
+
+/// Kills and waits for its process when dropped, so no test leaves a Core running.
+struct RunningProcess {
+    child: Child,
+}
+
+impl Drop for RunningProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn is_running_with_an_admin_token() -> bool {
+    let is_admin = build_platform().process_rights.is_admin().unwrap();
+    eprintln!(
+        "main_test: this process has {} token, so the {} case runs",
+        if is_admin {
+            "an administrator"
+        } else {
+            "a normal"
+        },
+        if is_admin { "admin" } else { "normal" },
+    );
+    is_admin
+}
+
+fn build_command(data_folder_path: &Path) -> Command {
+    let mut command = Command::new(CORE_BINARY);
+    command.env(DATA_FOLDER_VARIABLE, data_folder_path);
+    command.stdin(Stdio::null());
+    command
+}
+
+fn run_to_the_end(mut command: Command) -> Output {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.output().unwrap()
+}
+
+/// Starts a Core that is meant to keep running; its standard streams go nowhere, so nothing
+/// it prints can fill a pipe nobody reads.
+fn start_staying_process(data_folder_path: &Path) -> RunningProcess {
+    let mut command = build_command(data_folder_path);
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    RunningProcess {
+        child: command.spawn().unwrap(),
+    }
+}
+
+fn assert_one_line(bytes: &[u8]) {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "expected exactly one line, got {text:?}"
+    );
+    assert!(
+        text.ends_with('\n'),
+        "the line has no line break at its end: {text:?}"
+    );
+}
+
+fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mut RunningProcess) {
+    let limit = Instant::now() + Duration::from_secs(10);
+    while !data_folder_path.join(INSTANCE_LOCK_FILE_NAME).exists() {
+        assert!(
+            process.child.try_wait().unwrap().is_none(),
+            "the first Core ended on its own"
+        );
+        assert!(
+            Instant::now() < limit,
+            "the first Core never created its lock file"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn admin_token_makes_the_core_exit_with_one_line_and_open_nothing() {
+    if !is_running_with_an_admin_token() {
+        return;
+    }
+    let temp = TempDataFolder::create();
+    let data_folder_path = temp.path().join("data");
+
+    let output = run_to_the_end(build_command(&data_folder_path));
+
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"");
+    assert_one_line(&output.stderr);
+    assert!(!data_folder_path.exists());
+}
+
+#[test]
+fn normal_token_second_core_exits_with_one_line_and_the_first_keeps_running() {
+    if is_running_with_an_admin_token() {
+        return;
+    }
+    let temp = TempDataFolder::create();
+    let data_folder_path = temp.path().join("data");
+    let mut first = start_staying_process(&data_folder_path);
+    wait_until_the_process_holds_the_folder(&data_folder_path, &mut first);
+
+    // The lock file exists a moment before it is locked, so the first try may still succeed
+    // in claiming it; keep trying until a second Core is refused.
+    let limit = Instant::now() + RETRY_LIMIT;
+    let second = loop {
+        let output = run_to_the_end(build_command(&data_folder_path));
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        if stderr.contains("already running") || Instant::now() > limit {
+            break output;
+        }
+    };
+
+    assert!(!second.status.success());
+    assert_one_line(&second.stderr);
+    let stderr = String::from_utf8(second.stderr).unwrap();
+    assert!(stderr.contains("already running"), "{stderr:?}");
+    assert_eq!(second.stdout, b"");
+    assert!(
+        first.child.try_wait().unwrap().is_none(),
+        "the first Core ended"
+    );
+}
+
+#[test]
+fn normal_token_a_new_core_starts_after_the_first_was_killed() {
+    if is_running_with_an_admin_token() {
+        return;
+    }
+    let temp = TempDataFolder::create();
+    let data_folder_path = temp.path().join("data");
+    let mut first = start_staying_process(&data_folder_path);
+    wait_until_the_process_holds_the_folder(&data_folder_path, &mut first);
+    drop(first);
+
+    // Windows may release the lock a moment after the process died.
+    let limit = Instant::now() + RETRY_LIMIT;
+    let mut started = None;
+    while started.is_none() {
+        let mut candidate = start_staying_process(&data_folder_path);
+        thread::sleep(Duration::from_millis(500));
+        if candidate.child.try_wait().unwrap().is_none() {
+            started = Some(candidate);
+        } else {
+            assert!(
+                Instant::now() < limit,
+                "no new Core could start after the first was killed"
+            );
+        }
+    }
+
+    assert!(started.is_some());
+}
+
+#[test]
+fn unknown_argument_makes_the_core_exit_with_one_line() {
+    let temp = TempDataFolder::create();
+    let data_folder_path = temp.path().join("data");
+    let mut command = build_command(&data_folder_path);
+    command.arg("--definitely-not-an-argument");
+
+    let output = run_to_the_end(command);
+
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"");
+    assert_one_line(&output.stderr);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("unknown argument"), "{stderr:?}");
+    assert!(!data_folder_path.exists());
+}
+
+#[test]
+fn unknown_argument_with_a_line_break_and_1000_characters_is_still_one_line() {
+    let temp = TempDataFolder::create();
+    let mut command = build_command(&temp.path().join("data"));
+    command.arg(format!("--bad\nline{}", "x".repeat(1000)));
+
+    let output = run_to_the_end(command);
+
+    assert!(!output.status.success());
+    assert_one_line(&output.stderr);
+    assert!(output.stderr.len() < 300);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn release_executable_has_the_windowless_subsystem() {
+    const WINDOWS_GUI_SUBSYSTEM: u16 = 2;
+    let bytes = fs::read(CORE_BINARY).unwrap();
+
+    let header_offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    let subsystem_offset = header_offset + 92;
+    let subsystem = u16::from_le_bytes(
+        bytes[subsystem_offset..subsystem_offset + 2]
+            .try_into()
+            .unwrap(),
+    );
+
+    assert_eq!(subsystem, WINDOWS_GUI_SUBSYSTEM);
+}
+
+#[test]
+fn the_executable_is_a_windows_program() {
+    let bytes = fs::read(CORE_BINARY).unwrap();
+
+    let header_offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+
+    assert_eq!(&bytes[..2], b"MZ");
+    assert_eq!(&bytes[header_offset..header_offset + 4], b"PE\0\0");
+}

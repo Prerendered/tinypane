@@ -3,7 +3,7 @@
 const SOURCE: &str = include_str!("../../src/constants/screen.rs");
 
 /// Confirming a fact on hardware means removing its name here and `UNCONFIRMED` from its comment.
-const UNCONFIRMED_CONSTANTS: [&str; 14] = [
+const UNCONFIRMED_CONSTANTS: [&str; 15] = [
     "SCREEN_VENDOR_ID",
     "SCREEN_PRODUCT_ID",
     "SCREEN_BAUD_RATE",
@@ -18,6 +18,7 @@ const UNCONFIRMED_CONSTANTS: [&str; 14] = [
     "DARKEST_BRIGHTNESS_LEVEL",
     "END_CORNER_OFFSET",
     "PIXEL_CHUNK_BYTES",
+    "LINK_BYTES_PER_SECOND",
 ];
 
 /// The `///` lines right above `pub const <name>:`, joined.
@@ -59,11 +60,6 @@ fn every_unconfirmed_constant_points_to_the_protocol_document() {
             "{name} does not name docs/screen-protocol.md in its doc comment"
         );
     }
-}
-
-#[test]
-fn link_speed_is_unconfirmed_too() {
-    assert!(doc_block_of("LINK_BYTES_PER_SECOND").contains("UNCONFIRMED"));
 }
 
 #[test]

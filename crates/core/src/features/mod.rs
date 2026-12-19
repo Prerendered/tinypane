@@ -8,3 +8,4 @@ pub mod fetch;
 pub mod layout;
 pub mod permissions;
 pub mod screen;
+pub mod tray;

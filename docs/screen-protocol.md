@@ -39,6 +39,7 @@ comment, and the simulated screen in the same change.
 | 14 | **Orientation codes** for `SET_ORIENTATION` (121): 0 portrait, 1 reverse portrait, 2 landscape, 3 reverse landscape, sent as a 16-byte packet | **unconfirmed — and not used**: TinyPane leaves the screen in its native portrait and rotates frames itself |
 | 15 | `CLEAR` (102) clears to white and only works in portrait | unconfirmed — not used |
 | 16 | How pixel data may be split across writes (any size, or a required chunk size) | **unconfirmed — bring-up item** |
+| 17 | Line settings: 8 data bits, no parity, 1 stop bit, no flow control, DTR on, RTS off | unconfirmed |
 
 ### Command packing
 

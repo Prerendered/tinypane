@@ -35,6 +35,10 @@ struct PortRecord {
     write_script: VecDeque<io::Result<usize>>,
     read_script: VecDeque<ReadStep>,
     is_restore_failing: bool,
+    is_always_interrupted: bool,
+    read_delay: Duration,
+    read_count: usize,
+    max_reads: usize,
 }
 
 type SharedRecord = Arc<Mutex<PortRecord>>;
@@ -46,6 +50,15 @@ struct FakePort {
 impl Read for FakePort {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let mut record = self.record.lock().unwrap();
+        record.read_count += 1;
+        assert!(
+            record.max_reads == 0 || record.read_count <= record.max_reads,
+            "the read loop did not end"
+        );
+        std::thread::sleep(record.read_delay);
+        if record.is_always_interrupted {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         match record.read_script.pop_front() {
             None | Some(ReadStep::Fail(io::ErrorKind::TimedOut)) => {
                 Err(io::ErrorKind::TimedOut.into())
@@ -432,13 +445,14 @@ fn is_access_denied_is_false_for_another_text() {
 #[cfg(windows)]
 #[test]
 fn opening_an_existing_folder_is_refused_as_access_denied() {
-    let folder =
-        std::env::temp_dir().join(format!("tinypane-access-denied-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.to_string_lossy().trim_end_matches('\\').to_string();
+    let folder = TempFolder::create("tinypane-access-denied");
+    let path = folder
+        .path
+        .to_string_lossy()
+        .trim_end_matches('\\')
+        .to_string();
 
     let result = SystemSerialPorts.open_port(&path);
-    std::fs::remove_dir_all(&folder).unwrap();
 
     assert!(is_access_denied(&result.err().unwrap()));
 }
@@ -797,4 +811,115 @@ fn write_packet_of_nothing_is_one_write_and_succeeds() {
     transport.write_packet(&[]).unwrap();
 
     assert_eq!(record.lock().unwrap().writes.len(), 1);
+}
+
+#[cfg(windows)]
+struct TempFolder {
+    path: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+impl TempFolder {
+    fn create(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn read_reply_with_a_port_that_is_always_interrupted_ends_in_timed_out() {
+    let (mut transport, record) = connected_transport();
+    {
+        let mut record = record.lock().unwrap();
+        record.is_always_interrupted = true;
+        record.read_delay = Duration::from_millis(1);
+        record.max_reads = 2000;
+    }
+
+    let result = transport.read_reply(&mut [0u8; 6], Duration::from_millis(20));
+
+    assert!(matches!(
+        result,
+        Err(ScreenTransportError::TimedOut { timeout, .. }) if timeout == Duration::from_millis(20)
+    ));
+    assert_eq!(last_timeout(&record), Some(SCREEN_WRITE_TIMEOUT));
+}
+
+#[test]
+fn read_reply_with_a_huge_timeout_and_a_full_reply_succeeds() {
+    let (mut transport, record) = connected_transport();
+    script_reads(&record, vec![ReadStep::Bytes(vec![1, 2, 3, 4, 5, 6])]);
+    let mut buffer = [0u8; 6];
+
+    transport.read_reply(&mut buffer, Duration::MAX).unwrap();
+
+    assert_eq!(buffer, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn read_reply_reads_once_even_for_a_zero_timeout() {
+    let (mut transport, record) = connected_transport();
+    script_reads(&record, vec![ReadStep::Bytes(vec![1, 2, 3, 4, 5, 6])]);
+    let mut buffer = [0u8; 6];
+
+    transport.read_reply(&mut buffer, Duration::ZERO).unwrap();
+
+    assert_eq!(buffer, [1, 2, 3, 4, 5, 6]);
+    assert_no_timeout_below_one_millisecond(&record);
+}
+
+#[test]
+fn read_reply_times_out_when_a_trickling_reply_outlasts_the_timeout() {
+    let (mut transport, record) = connected_transport();
+    {
+        let mut record = record.lock().unwrap();
+        record.read_delay = Duration::from_millis(5);
+        record.max_reads = 2000;
+        record.read_script = (0..100).map(|_| ReadStep::Bytes(vec![7])).collect();
+    }
+    let mut buffer = [0u8; 100];
+
+    let result = transport.read_reply(&mut buffer, Duration::from_millis(30));
+
+    assert!(matches!(result, Err(ScreenTransportError::TimedOut { .. })));
+    assert!(record.lock().unwrap().read_count < 100);
+    assert_eq!(last_timeout(&record), Some(SCREEN_WRITE_TIMEOUT));
+}
+
+#[test]
+fn find_screen_ports_keeps_only_com_names() {
+    let names = [
+        "\\\\.\\PhysicalDrive0",
+        "COM",
+        "COM9\n",
+        "COM9:x",
+        "LPT1",
+        "",
+        "COM 9",
+        "COM\u{663}",
+        "COM9",
+        "COM10",
+        "com3",
+    ];
+    let ports: Vec<_> = names.iter().map(|name| screen_port(name)).collect();
+
+    assert_eq!(find_screen_ports(&ports), ["COM9", "com3", "COM10"]);
+}
+
+#[test]
+fn is_access_denied_ignores_whitespace_around_either_text() {
+    let (kind, description) = access_denied_error();
+
+    assert!(is_access_denied(&serialport::Error::new(
+        kind,
+        format!("  {description}\r\n")
+    )));
 }

@@ -1,21 +1,28 @@
 // The Engine itself: its state and how it handles each message.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tracing::error;
 
+use crate::engine::tray::TrayUpdater;
+use crate::platform::tray_icon::TrayIcon;
 use crate::types::engine::EngineMessage;
 use crate::types::settings::Settings;
 
 /// Owns the Core's mutable state; only `handle_message` touches it.
 pub struct Engine {
     settings: Settings,
+    tray_updater: TrayUpdater,
 }
 
 impl Engine {
-    pub fn new(settings: Settings) -> Engine {
-        Engine { settings }
+    pub fn new(settings: Settings, tray_icon: Arc<dyn TrayIcon>) -> Engine {
+        Engine {
+            settings,
+            tray_updater: TrayUpdater::new(tray_icon),
+        }
     }
 
     /// Synchronous, so a handler can never wait for I/O.
@@ -24,6 +31,12 @@ impl Engine {
             EngineMessage::GetSettings { reply } => {
                 // A caller that stopped waiting is no problem of the Engine's.
                 let _ = reply.send(self.settings.clone());
+            }
+            EngineMessage::ScreenStatusChanged { status } => {
+                self.tray_updater.set_screen_status(status);
+            }
+            EngineMessage::TrayActionChosen { action } => {
+                self.tray_updater.handle_tray_action(action);
             }
         }
     }

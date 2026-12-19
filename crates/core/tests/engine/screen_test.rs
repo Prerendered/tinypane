@@ -3,15 +3,25 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tinypane_core::engine::engine_poster::EnginePoster;
 use tinypane_core::engine::screen::{build_screen_connector, start_screen};
 use tinypane_core::features::screen::start_frame::build_start_frame;
+use tinypane_core::types::engine::{EngineHandle, EngineMessage};
 use tinypane_core::types::layout::Orientation;
-use tinypane_core::types::screen::Brightness;
+use tinypane_core::types::screen::{Brightness, ScreenStatus};
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
+use tokio::sync::mpsc;
 
 use crate::tools::frame_painting::build_native_frame;
 
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
+
+fn build_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
 
 fn build_options(is_screen_simulated: bool) -> StartOptions {
     StartOptions {
@@ -40,10 +50,26 @@ fn the_real_choice_gives_no_simulated_screen() {
 
 #[test]
 fn starting_the_simulated_screen_shows_the_start_frame_in_portrait() {
-    let (thread, simulated) = start_screen(&build_options(true)).unwrap();
+    let runtime = build_runtime();
+    let (sender, mut receiver) = mpsc::channel(8);
+    let engine_poster = EnginePoster::new(EngineHandle::new(sender), runtime.handle().clone());
+    let (thread, simulated) = start_screen(&build_options(true), engine_poster).unwrap();
     let simulated = simulated.expect("no Simulated screen");
 
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+
+    let first = runtime
+        .block_on(async { tokio::time::timeout(IDLE_LIMIT, receiver.recv()).await })
+        .expect("no message reached the Engine");
+    assert!(
+        matches!(
+            first,
+            Some(EngineMessage::ScreenStatusChanged {
+                status: ScreenStatus::Simulated
+            })
+        ),
+        "{first:?}"
+    );
 
     assert!(simulated.is_backlight_on());
     assert_eq!(simulated.brightness(), Some(Brightness::DEFAULT));

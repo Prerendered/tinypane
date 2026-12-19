@@ -335,6 +335,8 @@ fn the_log_does_not_grow_while_searching_child() {
     }
     screen.replug("SIM2");
     assert!(harness.screen().wait_until_idle(IDLE_LIMIT));
+    // The Engine runs on its own thread: idle does not mean its log lines are written.
+    harness.tray_icon().wait_for_view_count(3);
 
     let lines = lines.lock().unwrap().clone();
     let reasons: Vec<&String> = lines
@@ -346,12 +348,21 @@ fn the_log_does_not_grow_while_searching_child() {
     assert!(reasons[0].contains("unplugged"), "{reasons:?}");
     let changes: Vec<&String> = lines
         .iter()
-        .filter(|line| line.contains("the screen status changed"))
+        .filter(|line| line.contains("the tray icon shows a new status"))
         .collect();
     assert_eq!(changes.len(), 3, "{lines:#?}");
-    assert!(changes[0].contains("status=Simulated"), "{changes:?}");
-    assert!(changes[1].contains("status=Searching"), "{changes:?}");
-    assert!(changes[2].contains("status=Simulated"), "{changes:?}");
+    assert!(
+        changes[0].contains("running on a simulated screen"),
+        "{changes:?}"
+    );
+    assert!(
+        changes[1].contains("searching for the screen"),
+        "{changes:?}"
+    );
+    assert!(
+        changes[2].contains("running on a simulated screen"),
+        "{changes:?}"
+    );
 }
 
 #[test]

@@ -24,7 +24,7 @@ pub fn run_subcommand(options: &StartOptions, platform: &CorePlatform) -> Result
         Subcommand::RunCore => {
             let claimed = claim_data_folder(options, platform.data_folder_locator.as_ref())?;
             install_logging(claimed.data_folder());
-            start_core(claimed, options)?.run()
+            start_core(claimed, options, platform)?.run()
         }
         // No Data folder, Instance lock or log: the test runs without the Core.
         Subcommand::BringUpTest => {

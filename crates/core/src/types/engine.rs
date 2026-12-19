@@ -2,11 +2,15 @@
 
 use tokio::sync::{mpsc, oneshot};
 
+use crate::types::screen::ScreenStatus;
 use crate::types::settings::Settings;
+use crate::types::tray::TrayAction;
 
 #[derive(Debug)]
 pub enum EngineMessage {
     GetSettings { reply: oneshot::Sender<Settings> },
+    ScreenStatusChanged { status: ScreenStatus },
+    TrayActionChosen { action: TrayAction },
 }
 
 #[derive(Debug, Clone)]

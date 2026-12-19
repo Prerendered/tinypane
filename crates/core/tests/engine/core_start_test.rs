@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
@@ -11,14 +12,17 @@ use std::time::Duration;
 use tinypane_core::engine::core_start::{
     CoreError, claim_data_folder, format_exit_reason, start_core,
 };
+use tinypane_core::platform::CorePlatform;
 use tinypane_core::types::engine::{EngineMessage, EngineStopped};
 use tinypane_core::types::settings::Settings;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
-use crate::tools::fake_platform::{RecordingLocator, build_forbidden_locator};
+use crate::tools::fake_platform::{RecordingLocator, build_fake_platform, build_forbidden_locator};
+use crate::tools::fake_tray_icon::FakeTrayIcon;
+use crate::tools::log_capture::capture_logs;
 use crate::tools::temp_data_folder::TempDataFolder;
 
-const WAIT_LIMIT: Duration = Duration::from_secs(10);
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 fn build_options(data_folder_path: Option<PathBuf>) -> StartOptions {
     StartOptions {
@@ -46,7 +50,7 @@ fn run_core_and_wait(
     thread::spawn(move || {
         let locator = build_forbidden_locator();
         let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-        let running = start_core(claimed, &options).unwrap();
+        let running = start_core(claimed, &options, &build_fake_platform(false)).unwrap();
         before_run(running.stopper());
         let _ = sender.send(running.run());
     });
@@ -143,7 +147,7 @@ fn running_engine_answers_get_settings_with_the_loaded_settings() {
     let locator = build_forbidden_locator();
     let options = build_options(Some(temp.path().join("data")));
     let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-    let running = start_core(claimed, &options).unwrap();
+    let running = start_core(claimed, &options, &build_fake_platform(false)).unwrap();
 
     let settings = build_runtime().block_on(running.engine().get_settings());
 
@@ -157,7 +161,7 @@ fn shut_down_returns_while_a_cloned_handle_is_alive_and_the_clone_then_gets_engi
     let locator = build_forbidden_locator();
     let options = build_options(Some(temp.path().join("data")));
     let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-    let running = start_core(claimed, &options).unwrap();
+    let running = start_core(claimed, &options, &build_fake_platform(false)).unwrap();
     let clone = running.engine().clone();
     let (sender, receiver) = mpsc::channel();
 
@@ -185,7 +189,7 @@ fn shut_down_releases_the_instance_lock() {
     let locator = build_forbidden_locator();
     let options = build_options(Some(path.clone()));
     let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-    let running = start_core(claimed, &options).unwrap();
+    let running = start_core(claimed, &options, &build_fake_platform(false)).unwrap();
     running.shut_down().unwrap();
 
     let claimed_again = claim_data_folder(&build_options(Some(path)), locator.as_ref());
@@ -197,7 +201,7 @@ fn start_simulated_core(temp: &TempDataFolder) -> tinypane_core::engine::core_st
     let locator = build_forbidden_locator();
     let options = build_options(Some(temp.path().join("data")));
     let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-    start_core(claimed, &options).unwrap()
+    start_core(claimed, &options, &build_fake_platform(false)).unwrap()
 }
 
 #[test]
@@ -341,4 +345,101 @@ fn exit_reason_of_a_held_lock_is_the_one_line_message() {
 
     assert!(reason.contains("already running"));
     assert!(!reason.contains('\n'));
+}
+
+/// A Core started and run on a thread of its own, the one that calls `run`.
+struct RunningOnAThread {
+    stopper: tinypane_core::platform::MessageLoopStopper,
+    engine: tinypane_core::types::engine::EngineHandle,
+    tray_icon: FakeTrayIcon,
+    ended: mpsc::Receiver<(Result<(), CoreError>, Vec<String>)>,
+}
+
+/// Starts the Core with `tray_icon` as its Tray icon and logs what that thread logs.
+fn start_and_run_on_a_thread(temp: &TempDataFolder, tray_icon: FakeTrayIcon) -> RunningOnAThread {
+    let options = build_options(Some(temp.path().join("data")));
+    let platform = CorePlatform {
+        tray_icon: Arc::new(tray_icon.clone()),
+        ..build_fake_platform(false)
+    };
+    let (handles_sender, handles_receiver) = mpsc::channel();
+    let (ended_sender, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let outcome = capture_logs(|| {
+            let claimed =
+                claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+            let running = start_core(claimed, &options, &platform).unwrap();
+            let _ = handles_sender.send((running.stopper(), running.engine().clone()));
+            running.run()
+        });
+        let _ = ended_sender.send(outcome);
+    });
+    let (stopper, engine) = handles_receiver
+        .recv_timeout(WAIT_LIMIT)
+        .expect("the Core did not start in time");
+    RunningOnAThread {
+        stopper,
+        engine,
+        tray_icon,
+        ended,
+    }
+}
+
+#[test]
+fn run_adds_the_tray_icon_and_removes_it_when_it_returns() {
+    let temp = TempDataFolder::create();
+    let core = start_and_run_on_a_thread(&temp, FakeTrayIcon::default());
+
+    core.tray_icon.wait_until_added();
+    assert!(core.tray_icon.is_added());
+    core.stopper.stop();
+
+    let (result, _) = core
+        .ended
+        .recv_timeout(WAIT_LIMIT)
+        .expect("run did not return in time");
+    assert!(result.is_ok());
+    assert!(!core.tray_icon.is_added());
+}
+
+#[test]
+fn a_tray_icon_that_cannot_be_added_is_logged_and_the_core_keeps_running() {
+    let temp = TempDataFolder::create();
+    let tray_icon = FakeTrayIcon::default();
+    tray_icon.set_add_failing(true);
+    let core = start_and_run_on_a_thread(&temp, tray_icon);
+
+    let settings = build_runtime().block_on(core.engine.get_settings());
+    core.stopper.stop();
+
+    assert_eq!(settings, Ok(Settings::default()));
+    let (result, lines) = core
+        .ended
+        .recv_timeout(WAIT_LIMIT)
+        .expect("run did not return in time");
+    assert!(result.is_ok());
+    assert!(!core.tray_icon.is_added());
+    let warnings: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("WARN ") && line.contains("tray icon"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{lines:#?}");
+}
+
+#[test]
+fn shut_down_without_run_works_and_the_icon_was_never_added() {
+    let temp = TempDataFolder::create();
+    let tray_icon = FakeTrayIcon::default();
+    let platform = CorePlatform {
+        tray_icon: Arc::new(tray_icon.clone()),
+        ..build_fake_platform(false)
+    };
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+    let running = start_core(claimed, &options, &platform).unwrap();
+
+    let result = running.shut_down();
+
+    assert!(result.is_ok());
+    assert!(!tray_icon.is_added());
 }

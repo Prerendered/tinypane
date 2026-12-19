@@ -13,13 +13,27 @@ autotests = false
 name = "tests"
 path = "tests/main.rs"
 
+[dependencies]
+png = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serialport = { workspace = true }
+thiserror = { workspace = true }
+tinypane-shared = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
 [dev-dependencies]
+allocation-counter = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 # Used by smoke tests only until a story uses each in src/; then its line moves to [dependencies].
 axum = { workspace = true }
 cosmic-text = { workspace = true }
-serialport = { workspace = true }
 tiny-skia = { workspace = true }
-tokio = { workspace = true }
 
 [lints]
 workspace = true

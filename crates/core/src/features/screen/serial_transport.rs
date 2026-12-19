@@ -41,7 +41,7 @@ impl SerialPorts for SystemSerialPorts {
     }
 }
 
-/// Names of the ports with the Screen's USB ids: no empty names, no duplicates, COM9 before COM10.
+/// Names of the ports with the Screen's USB ids: only COM names, no duplicates, COM9 before COM10.
 pub fn find_screen_ports(ports: &[serialport::SerialPortInfo]) -> Vec<String> {
     let mut names: Vec<String> = ports
         .iter()
@@ -52,11 +52,23 @@ pub fn find_screen_ports(ports: &[serialport::SerialPortInfo]) -> Vec<String> {
             _ => false,
         })
         .map(|port| port.port_name.clone())
-        .filter(|name| !name.is_empty())
+        .filter(|name| is_com_port_name(name))
         .collect();
     names.sort_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
     names.dedup();
     names
+}
+
+/// `COM` and a number, nothing else.
+///
+/// The crate opens a name that starts with a backslash as a raw device path, and names are logged.
+fn is_com_port_name(name: &str) -> bool {
+    name.split_at_checked("COM".len())
+        .is_some_and(|(prefix, number)| {
+            prefix.eq_ignore_ascii_case("COM")
+                && !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 pub fn build_port_settings(port_name: &str) -> serialport::SerialPortBuilder {
@@ -70,15 +82,23 @@ pub fn build_port_settings(port_name: &str) -> serialport::SerialPortBuilder {
         .timeout(SCREEN_WRITE_TIMEOUT)
 }
 
+/// Whether the port was refused because another program holds it; best effort.
+///
 /// The crate drops the OS code and keeps only Windows' text for it, so the error is compared with
-/// the text Windows gives for `ACCESS_DENIED_OS_CODE`, in whatever language.
+/// the text Windows gives for `ACCESS_DENIED_OS_CODE`, in whatever language. If the texts ever
+/// differ, a busy port is reported as `Disconnected`.
 pub fn is_access_denied(error: &serialport::Error) -> bool {
-    std::io::Error::from_raw_os_error(ACCESS_DENIED_OS_CODE).to_string()
-        == format!("{} (os error {ACCESS_DENIED_OS_CODE})", error.description)
+    let os_error = std::io::Error::from_raw_os_error(ACCESS_DENIED_OS_CODE).to_string();
+    os_error
+        .strip_suffix(&format!("(os error {ACCESS_DENIED_OS_CODE})"))
+        .is_some_and(|os_text| os_text.trim() == error.description.trim())
 }
 
-/// After any error from `write_packet` or `read_reply` other than `TimedOut`, the Screen may be
-/// mid-command: the caller drops the transport, which closes the port.
+/// An open serial port to the Screen; dropping it closes the port.
+///
+/// After any error other than `ScreenTransportError::TimedOut` the Screen may be mid-command, so
+/// the caller drops the transport. That includes a short write, which is `Disconnected` with a
+/// source of kind `TimedOut`.
 pub struct SerialTransport {
     port: Box<dyn OpenSerialPort>,
     port_name: String,
@@ -137,12 +157,20 @@ impl SerialTransport {
         }
     }
 
+    fn timed_out(&self, timeout: Duration) -> ScreenTransportError {
+        ScreenTransportError::TimedOut {
+            port_name: self.port_name.clone(),
+            timeout,
+        }
+    }
+
     fn fill(&mut self, buffer: &mut [u8], timeout: Duration) -> Result<(), ScreenTransportError> {
-        let deadline = Instant::now() + timeout;
+        // Not a deadline: `Instant + Duration` panics on a huge timeout.
+        let started = Instant::now();
         let mut filled = 0;
         while filled < buffer.len() {
-            let left = deadline
-                .saturating_duration_since(Instant::now())
+            let left = timeout
+                .saturating_sub(started.elapsed())
                 .max(Duration::from_millis(1));
             self.port
                 .set_timeout(left)
@@ -152,12 +180,12 @@ impl SerialTransport {
                 Ok(count) => filled += count,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == ErrorKind::TimedOut => {
-                    return Err(ScreenTransportError::TimedOut {
-                        port_name: self.port_name.clone(),
-                        timeout,
-                    });
+                    return Err(self.timed_out(timeout));
                 }
                 Err(error) => return Err(self.disconnected(error)),
+            }
+            if filled < buffer.len() && started.elapsed() >= timeout {
+                return Err(self.timed_out(timeout));
             }
         }
         Ok(())

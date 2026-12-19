@@ -1,5 +1,7 @@
 // What is said to the Screen, and what the Core knows about it.
 
+use std::sync::Arc;
+
 use crate::constants::screen::{
     COMMAND_PACKET_BYTES, DEFAULT_BRIGHTNESS_PERCENT, DISPLAY_BITMAP_CODE, HELLO_CODE,
     SCREEN_OFF_CODE, SCREEN_ON_CODE, SET_BRIGHTNESS_CODE,
@@ -86,3 +88,13 @@ pub enum DarkScreenMethod {
     BacklightOff,
     BlackFill,
 }
+
+/// What happened to the Screen's USB cable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlugEvent {
+    PluggedIn,
+    Unplugged,
+}
+
+/// Called on a thread of the OS: it must return quickly and never block.
+pub type PlugEventHandler = Arc<dyn Fn(PlugEvent) + Send + Sync>;

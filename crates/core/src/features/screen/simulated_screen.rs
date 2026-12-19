@@ -12,7 +12,7 @@ use crate::constants::screen::{
 use crate::features::screen::screen_transport::{ScreenTransport, ScreenTransportError};
 use crate::features::screen::simulated_screen_state::{ProtocolViolation, SimulatedScreenState};
 use crate::types::frame::NativeFrame;
-use crate::types::screen::Brightness;
+use crate::types::screen::{Brightness, PlugEvent, PlugEventHandler};
 
 /// The Screen and the PC's side of its cable. Clones are the same Screen.
 ///
@@ -33,6 +33,7 @@ struct Shared {
     link_free_at: Option<Instant>,
     open_connection: Option<u64>,
     connection_count: u64,
+    plug_event_handler: Option<PlugEventHandler>,
 }
 
 impl Shared {
@@ -64,6 +65,7 @@ impl SimulatedScreen {
                 link_free_at: None,
                 open_connection: None,
                 connection_count: 0,
+                plug_event_handler: None,
             })),
         }
     }
@@ -93,18 +95,34 @@ impl SimulatedScreen {
         })
     }
 
-    /// Power is lost and the open connection is dead for good.
+    /// Power is lost and the open connection is dead for good; reports `Unplugged`.
     pub fn unplug(&self) {
-        self.lock().unplug();
+        let handler = {
+            let mut shared = self.lock();
+            shared.unplug();
+            shared.plug_event_handler.clone()
+        };
+        report_plug_events(handler, &[PlugEvent::Unplugged]);
     }
 
-    /// The simulated power-cycle: powered on afresh under `port_name`.
+    /// The simulated power-cycle: powered on afresh under `port_name`; reports `Unplugged`, then
+    /// `PluggedIn`.
     pub fn replug(&self, port_name: &str) {
-        let mut shared = self.lock();
-        shared.unplug();
-        shared.state.power_cycle();
-        shared.port_name = port_name.to_string();
-        shared.is_plugged = true;
+        let handler = {
+            let mut shared = self.lock();
+            shared.unplug();
+            shared.state.power_cycle();
+            shared.port_name = port_name.to_string();
+            shared.is_plugged = true;
+            shared.plug_event_handler.clone()
+        };
+        report_plug_events(handler, &[PlugEvent::Unplugged, PlugEvent::PluggedIn]);
+    }
+
+    /// A later call replaces the handler. It runs on the caller's thread of `unplug` and
+    /// `replug`, after the lock is released.
+    pub fn set_plug_event_handler(&self, handler: PlugEventHandler) {
+        self.lock().plug_event_handler = Some(handler);
     }
 
     /// Counts at the next `connect`; an open connection goes on working.
@@ -260,4 +278,12 @@ fn schedule_write(shared: &mut Shared, byte_count: usize) -> Instant {
     let end = start + Duration::from_secs(byte_count as u64) / LINK_BYTES_PER_SECOND;
     shared.link_free_at = Some(end);
     end
+}
+
+fn report_plug_events(handler: Option<PlugEventHandler>, events: &[PlugEvent]) {
+    if let Some(handler) = handler {
+        for event in events {
+            handler(*event);
+        }
+    }
 }

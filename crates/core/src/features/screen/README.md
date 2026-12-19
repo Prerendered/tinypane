@@ -15,3 +15,5 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
   publishes Frames and requests through `ScreenHandle` and never waits for a write.
 - The start Frame has an edge line and four marks, one per corner: solid square top-left,
   ring top-right, plus bottom-left, stairs bottom-right.
+- The screen thread searches by USB ids with growing delays and never gives up; while
+  connected it has no timer, an unplug comes as a Plug event from Windows.

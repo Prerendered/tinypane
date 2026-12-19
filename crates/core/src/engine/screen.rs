@@ -32,8 +32,10 @@ pub fn start_screen(
         is_screen_simulated = options.is_screen_simulated,
         "the screen thread starts"
     );
-    let screen_thread = spawn_screen_thread(connector, Brightness::DEFAULT)
-        .map_err(|source| CoreError::ScreenThreadStart { source })?;
+    let screen_thread = spawn_screen_thread(connector, Brightness::DEFAULT, |status| {
+        info!(?status, "the screen status changed");
+    })
+    .map_err(|source| CoreError::ScreenThreadStart { source })?;
     screen_thread
         .handle()
         .publish_frame(build_start_frame(Orientation::Portrait));

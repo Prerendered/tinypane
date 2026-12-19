@@ -1,11 +1,14 @@
 // Runs a whole Core inside a test and ends it afterwards.
 
 use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tinypane_core::engine::core_start::{CoreError, RunningCore, claim_data_folder, start_core};
 use tinypane_core::features::screen::screen_thread::ScreenHandle;
 use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
 use tinypane_core::types::engine::EngineHandle;
+use tinypane_core::types::screen::ScreenStatus;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
 use crate::tools::fake_platform::build_forbidden_locator;
@@ -72,6 +75,12 @@ impl CoreHarness {
             .expect("the Core has no Simulated screen")
     }
 
+    /// Fails the test with the last status it saw when the Screen status is not `expected`
+    /// within `timeout`.
+    pub fn wait_for_screen_status(&self, expected: &ScreenStatus, timeout: Duration) {
+        wait_for_handle_status(self.screen(), expected, timeout);
+    }
+
     pub fn shut_down(mut self) -> Result<(), CoreError> {
         self.running.take().unwrap().shut_down()
     }
@@ -82,6 +91,23 @@ impl Drop for CoreHarness {
         if let Some(running) = self.running.take() {
             let _ = running.shut_down();
         }
+    }
+}
+
+/// Asks the handle for its status every 10 ms until it is `expected`; a hang fails the test
+/// with the last status instead of waiting for ever.
+pub fn wait_for_handle_status(handle: &ScreenHandle, expected: &ScreenStatus, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = handle.screen_status();
+        if status == *expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the screen status never became {expected:?}; the last one was {status:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

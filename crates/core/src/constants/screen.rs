@@ -121,13 +121,6 @@ pub const SCREEN_SEARCH_FIRST_DELAY: Duration = Duration::from_secs(2);
 /// up to 2 s.
 pub const SCREEN_SEARCH_MAX_DELAY: Duration = Duration::from_secs(25);
 
-/// A picture that does not change writes nothing, so an unplug would go unnoticed without this
-/// check.
-pub const SCREEN_CHECK_INTERVAL: Duration = Duration::from_secs(5);
-
-/// The shortest read the transport allows; the answer is the error, not the bytes.
-pub const SCREEN_CHECK_TIMEOUT: Duration = Duration::from_millis(1);
-
 /// How the Screen is made Dark before sleep and at Quit.
 ///
 /// UNCONFIRMED that SCREEN_OFF works (`docs/screen-protocol.md`, row 7); change to `BlackFill` if

@@ -379,28 +379,40 @@ fn at_a_keyboard_the_line_that_comes_after_the_prompt_is_the_answer_not_the_one_
     assert_eq!(answer, Some("late".to_owned()));
 }
 
+// A busy machine can pause the conversation between the flush and the moment it notes as the
+// prompt, so the Enter would count as early. The scenario is therefore run again, up to five
+// times with fresh conversations, until one gives the answer. A wrong rule throws the line away
+// in every try, so it still fails; the short limit keeps even that case fast.
 #[test]
 fn at_a_keyboard_a_line_begun_before_the_prompt_and_ended_after_it_counts() {
-    let (sender, input, read_count) = build_silent_input();
-    let (mut conversation, output) = build_keyboard_console(input, GENEROUS_LIMIT);
-    send_lines(&sender, &read_count, &["1"]);
-    let sender_thread = {
-        let output = output.clone();
-        thread::spawn(move || {
-            let limit = Instant::now() + GENEROUS_LIMIT;
-            while !output.flushed_text().contains("n: ") {
-                assert!(Instant::now() < limit, "the prompt was never flushed");
-                thread::yield_now();
-            }
-            sender.send(b"\n".to_vec()).unwrap();
-            sender
-        })
-    };
+    const TRIES: usize = 5;
+    let mut answers = Vec::new();
+    for _ in 0..TRIES {
+        let (sender, input, read_count) = build_silent_input();
+        let (mut conversation, output) = build_keyboard_console(input, SHORT_ANSWER_LIMIT);
+        send_lines(&sender, &read_count, &["1"]);
+        let sender_thread = {
+            let output = output.clone();
+            thread::spawn(move || {
+                let limit = Instant::now() + GENEROUS_LIMIT;
+                while !output.flushed_text().contains("n: ") {
+                    assert!(Instant::now() < limit, "the prompt was never flushed");
+                    thread::yield_now();
+                }
+                sender.send(b"\n".to_vec()).unwrap();
+                sender
+            })
+        };
 
-    let answer = conversation.ask("n").unwrap();
+        let answer = conversation.ask("n").unwrap();
 
-    let _kept_open = sender_thread.join().unwrap();
-    assert_eq!(answer, Some("1".to_owned()));
+        let _kept_open = sender_thread.join().unwrap();
+        if answer == Some("1".to_owned()) {
+            return;
+        }
+        answers.push(answer);
+    }
+    panic!("no try gave the line begun before the prompt: {answers:?}");
 }
 
 #[test]

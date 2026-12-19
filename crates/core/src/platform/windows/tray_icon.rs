@@ -320,13 +320,14 @@ fn run_default_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPA
 }
 
 fn handle_icon_event(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
-    let event = (lparam.0 as u32) & 0xffff;
+    // The cast keeps the low 16 bits, where Windows puts the event.
+    let event = u32::from(lparam.0 as u16);
     if event != WM_CONTEXTMENU && event != NIN_SELECT && event != (NIN_SELECT | NINF_KEY) {
         return;
     }
     // Two signed 16-bit numbers: the second monitor can lie left of or above the first.
-    let x = i32::from((wparam.0 & 0xffff) as u16 as i16);
-    let y = i32::from(((wparam.0 >> 16) & 0xffff) as u16 as i16);
+    let x = i32::from(wparam.0 as i16);
+    let y = i32::from((wparam.0 >> u16::BITS) as i16);
     open_menu(state, x, y);
 }
 

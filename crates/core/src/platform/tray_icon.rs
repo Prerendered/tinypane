@@ -20,7 +20,7 @@ pub fn build_tooltip(text: &str) -> [u16; TRAY_TOOLTIP_UNITS] {
     let mut units = [0u16; TRAY_TOOLTIP_UNITS];
     let mut used = 0;
     for character in text.chars() {
-        let mut buffer = [0u16; 2];
+        let mut buffer = [0u16; char::MAX_LEN_UTF16];
         let encoded = character.encode_utf16(&mut buffer);
         if used + encoded.len() > TRAY_TOOLTIP_UNITS - 1 {
             break;

@@ -1,12 +1,11 @@
 // Draws the two Tray icons from a table of rectangles.
 
 use crate::constants::tray::{
-    ICON_BITS_PER_PIXEL, ICON_HEADER_BYTES, ICON_OPAQUE_ALPHA, ICON_PLANES, TRAY_ICON_FILL_NORMAL,
-    TRAY_ICON_FILL_PROBLEM, TRAY_ICON_HALO, TRAY_ICON_SHAPES,
+    ICON_BITS_PER_PIXEL, ICON_HEADER_BYTES, ICON_MASK_LEFTMOST_PIXEL,
+    ICON_MASK_ROW_ALIGNMENT_BYTES, ICON_OPAQUE_ALPHA, ICON_PLANES, ICON_TRANSPARENT_PIXEL,
+    TRAY_ICON_FILL_NORMAL, TRAY_ICON_FILL_PROBLEM, TRAY_ICON_HALO, TRAY_ICON_SHAPES,
 };
 use crate::types::tray::{PixelRect, TrayIconImage, TrayIconShape, TrayIconVariant};
-
-const TRANSPARENT: [u8; 4] = [0, 0, 0, 0];
 
 /// The smallest shape that is at least `wanted_size`, else the largest.
 pub fn draw_tray_icon(variant: TrayIconVariant, wanted_size: usize) -> TrayIconImage {
@@ -34,10 +33,13 @@ pub fn draw_tray_icon(variant: TrayIconVariant, wanted_size: usize) -> TrayIconI
 /// Windows keeps an icon as a header, its colour rows and a 1-bit mask, bottom row first.
 pub fn build_icon_resource(image: &TrayIconImage) -> Vec<u8> {
     let size = image.size;
-    // The mask rows are padded to whole 4-byte groups.
-    let mask_row_bytes = size.div_ceil(32) * 4;
-    let mut bytes =
-        Vec::with_capacity(ICON_HEADER_BYTES as usize + size * size * 4 + mask_row_bytes * size);
+    let pixels_per_mask_byte = u8::BITS as usize;
+    let mask_row_bytes = size
+        .div_ceil(pixels_per_mask_byte)
+        .next_multiple_of(ICON_MASK_ROW_ALIGNMENT_BYTES);
+    let mut bytes = Vec::with_capacity(
+        ICON_HEADER_BYTES as usize + size_of_val(image.pixels.as_slice()) + mask_row_bytes * size,
+    );
     bytes.extend_from_slice(&ICON_HEADER_BYTES.to_le_bytes());
     bytes.extend_from_slice(&(size as i32).to_le_bytes());
     // The height counts the colour rows and the mask rows.
@@ -52,9 +54,10 @@ pub fn build_icon_resource(image: &TrayIconImage) -> Vec<u8> {
     }
     for row in image.pixels.chunks(size).rev() {
         let mut mask = vec![0u8; mask_row_bytes];
-        for (column, pixel) in row.iter().enumerate() {
-            if pixel[3] == 0 {
-                mask[column / 8] |= 0x80 >> (column % 8);
+        for (column, &[_, _, _, alpha]) in row.iter().enumerate() {
+            if alpha == 0 {
+                mask[column / pixels_per_mask_byte] |=
+                    ICON_MASK_LEFTMOST_PIXEL >> (column % pixels_per_mask_byte);
             }
         }
         bytes.extend_from_slice(&mask);
@@ -62,8 +65,8 @@ pub fn build_icon_resource(image: &TrayIconImage) -> Vec<u8> {
     bytes
 }
 
-fn build_pixel(rgb: [u8; 3]) -> [u8; 4] {
-    [rgb[2], rgb[1], rgb[0], ICON_OPAQUE_ALPHA]
+fn build_pixel([red, green, blue]: [u8; 3]) -> [u8; 4] {
+    [blue, green, red, ICON_OPAQUE_ALPHA]
 }
 
 fn pick_pixel(
@@ -95,7 +98,7 @@ fn pick_pixel(
     if is_in_rounded_rect(&grown, shape.corner_radius + shape.halo_width, x, y) {
         return halo;
     }
-    TRANSPARENT
+    ICON_TRANSPARENT_PIXEL
 }
 
 fn is_in_rect(rect: &PixelRect, x: usize, y: usize) -> bool {

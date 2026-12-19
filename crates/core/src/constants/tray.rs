@@ -65,6 +65,15 @@ pub const ICON_BITS_PER_PIXEL: u16 = 32;
 /// Every drawn pixel is either solid or fully transparent: no soft edges.
 pub const ICON_OPAQUE_ALPHA: u8 = 255;
 
+/// Where nothing is drawn, so the taskbar shows through.
+pub const ICON_TRANSPARENT_PIXEL: [u8; 4] = [0, 0, 0, 0];
+
+/// Windows pads each row of an icon's 1-bit mask to whole groups of this many bytes.
+pub const ICON_MASK_ROW_ALIGNMENT_BYTES: usize = 4;
+
+/// The leftmost of the eight pixels in a mask byte is its highest bit.
+pub const ICON_MASK_LEFTMOST_PIXEL: u8 = 0x80;
+
 /// Smallest first; Windows asks for these sizes at 100, 125, 150 and 200 % scaling.
 pub const TRAY_ICON_SHAPES: [TrayIconShape; 4] = [
     TrayIconShape {

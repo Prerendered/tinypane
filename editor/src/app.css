@@ -1,0 +1,2 @@
+/* The editor's one stylesheet: Tailwind plus the design tokens every component reads. */
+@import "tailwindcss";

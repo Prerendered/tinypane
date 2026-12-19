@@ -1,0 +1,11 @@
+# core/src/engine
+
+The engine: one task that owns the layout, the latest draw lists and the frame, and
+handles one message at a time. Features never call each other; they send the engine a
+message and the engine calls the next feature.
+
+- The only folder allowed to import from several `features/`.
+- No locks around state: if two things need the same data, both go through the engine.
+- A handler never blocks or waits on I/O; slow work runs elsewhere and reports back
+  with a message.
+- Not here: feature logic. A handler that grows past routing moves into its feature.

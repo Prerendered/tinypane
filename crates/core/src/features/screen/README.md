@@ -1,0 +1,12 @@
+# features/screen
+
+Everything that touches the screen (glossary: Screen, Simulated screen, Screen transport, Frame, Tile, Dirty rect, Full redraw).
+
+- The screen thread, the transport interface with its serial and simulated
+  implementations, the revision A driver, and the tile differ.
+- The only folder that may use the `serialport` crate, and the only code that writes
+  to the port. One thread owns the port; each command is one write of its own.
+- A port held by another program is reported as port busy. Nothing here looks up or
+  closes other programs.
+- Written from the protocol facts in `docs/screen-protocol.md`. No code from
+  turing-smart-screen-python (GPL-3.0) is copied or translated.

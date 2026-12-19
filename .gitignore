@@ -1,0 +1,26 @@
+# teamclaude working state — local only
+/team/
+/.worktrees/
+
+# local technical notes
+/Turmo screen plan for my own app.md
+
+# Rust
+/target/
+
+# Editor (Tauri + Vite)
+node_modules/
+/editor/dist/
+/editor/src-tauri/gen/schemas/
+*.local
+
+# Per-checkout dev instance, written by scripts/bootstrap-worktree.sh
+/.dev.env
+/.dev-data/
+
+# Logs and OS/IDE noise
+*.log
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

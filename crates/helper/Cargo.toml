@@ -1,0 +1,17 @@
+[package]
+name = "tinypane-helper"
+description = "The optional privileged helper that reads the CPU temperature and nothing else."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# One test binary per crate: tests/main.rs declares every mirrored test file as a module.
+autotests = false
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
+
+[lints]
+workspace = true

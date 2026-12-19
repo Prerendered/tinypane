@@ -1,0 +1,5 @@
+# Pinned so every checkout and CI build with the same compiler; rustup installs it on first use.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -1,0 +1,25 @@
+[package]
+name = "tinypane-core"
+description = "The always-running, unprivileged process that owns the screen, draws frames and serves the Local API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# One test binary per crate: tests/main.rs declares every mirrored test file as a module.
+autotests = false
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"
+
+[dev-dependencies]
+# Used by smoke tests only until a story uses each in src/; then its line moves to [dependencies].
+axum = { workspace = true }
+cosmic-text = { workspace = true }
+serialport = { workspace = true }
+tiny-skia = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

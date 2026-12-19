@@ -1206,3 +1206,115 @@ fn the_driver_and_the_simulated_screen_read_every_area_the_same_way() {
         }
     });
 }
+
+// Write hang
+
+/// Only stops a hang: the machine may be saturated.
+const HANG_LIMIT: Duration = Duration::from_secs(30);
+
+fn wait_until_write_is_blocked(screen: &SimulatedScreen) {
+    let deadline = Instant::now() + HANG_LIMIT;
+    while !screen.is_write_blocked() {
+        assert!(Instant::now() < deadline, "no write was ever blocked");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A Screen that has been told to draw `area` and whose pixel write is blocked in the hang, and
+/// the thread of that write.
+fn block_a_pixel_write(
+    screen: &SimulatedScreen,
+    area: DirtyRect,
+) -> thread::JoinHandle<Result<(), ScreenTransportError>> {
+    let mut transport = connect(screen);
+    send(&mut transport, &display_bitmap(area));
+    screen.set_write_hang(true);
+    let pixels = gradient_pixels(area);
+    let writer = thread::spawn(move || {
+        let mut result = None;
+        capture_logs(|| result = Some(transport.write_packet(&pixels)));
+        result.unwrap()
+    });
+    wait_until_write_is_blocked(screen);
+    writer
+}
+
+#[test]
+fn a_write_in_the_hang_does_not_return_counts_nothing_and_draws_nothing_while_inspection_answers() {
+    quiet(|| {
+        let screen = SimulatedScreen::new();
+        let area = rect(0, 0, 110, 100);
+
+        let writer = block_a_pixel_write(&screen, area);
+
+        assert!(screen.is_write_blocked());
+        assert!(!writer.is_finished());
+        assert_eq!(screen.pixel_bytes_received(), 0);
+        assert!(screen.is_port_open());
+        assert!(picture_of(&screen) == power_on_picture());
+        assert_eq!(screen.protocol_violations(), 0);
+        screen.set_write_hang(false);
+        writer.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn ending_the_hang_lets_the_blocked_write_go_on_as_a_normal_one_and_later_writes_are_normal() {
+    quiet(|| {
+        let screen = SimulatedScreen::new();
+        let area = rect(0, 0, 110, 100);
+        let writer = block_a_pixel_write(&screen, area);
+
+        screen.set_write_hang(false);
+
+        writer.join().unwrap().unwrap();
+        assert!(!screen.is_write_blocked());
+        assert_eq!(screen.pixel_bytes_received(), pixel_byte_count(area));
+        assert!(picture_of(&screen) == expected_picture(area, &gradient_pixels(area)));
+        assert_no_violation(&screen);
+        let mut transport = connect_again_after_drop(&screen);
+        send(&mut transport, &screen_off());
+        assert!(!screen.is_backlight_on());
+    });
+}
+
+/// The writer thread ended and dropped its transport, so the port is free again.
+fn connect_again_after_drop(screen: &SimulatedScreen) -> SimulatedScreenTransport {
+    assert!(!screen.is_port_open());
+    connect(screen)
+}
+
+#[test]
+fn an_unplug_ends_a_blocked_write_with_disconnected_and_applies_nothing() {
+    quiet(|| {
+        let screen = SimulatedScreen::new();
+        let writer = block_a_pixel_write(&screen, rect(0, 0, 110, 100));
+
+        screen.unplug();
+
+        assert_disconnected(writer.join().unwrap(), SIMULATED_PORT_NAME);
+        assert!(!screen.is_write_blocked());
+        assert_eq!(screen.pixel_bytes_received(), 0);
+        assert!(picture_of(&screen) == power_on_picture());
+    });
+}
+
+#[test]
+fn a_write_after_the_hang_ended_is_not_blocked_and_reads_are_not_held_by_the_hang() {
+    quiet(|| {
+        let screen = SimulatedScreen::new();
+        let mut transport = connect(&screen);
+        screen.set_write_hang(true);
+        screen.set_write_hang(false);
+        send(&mut transport, &hello());
+        screen.set_write_hang(true);
+
+        let reply = read(&mut transport, HELLO_REPLY.len(), NEVER_WAIT).unwrap();
+
+        assert_eq!(reply, HELLO_REPLY);
+        assert!(!screen.is_write_blocked());
+        screen.set_write_hang(false);
+        send(&mut transport, &screen_off());
+        assert!(!screen.is_backlight_on());
+    });
+}

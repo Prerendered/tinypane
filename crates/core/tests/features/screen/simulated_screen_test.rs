@@ -936,7 +936,7 @@ fn a_pause_in_the_traffic_is_not_made_up_for_by_faster_writes_later() {
 }
 
 #[test]
-fn an_unthrottled_link_takes_a_full_screen_in_under_a_tenth_of_a_second() {
+fn an_unthrottled_link_takes_a_full_screen_in_under_a_second() {
     quiet(|| {
         let screen = SimulatedScreen::new();
         let mut transport = connect(&screen);

@@ -14,8 +14,6 @@ use crate::features::screen::simulated_screen_state::{ProtocolViolation, Simulat
 use crate::types::frame::NativeFrame;
 use crate::types::screen::Brightness;
 
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
-
 /// The Screen and the PC's side of its cable. Clones are the same Screen.
 ///
 /// The lock stands in for hardware touched from two threads; it holds none of the Core's own
@@ -259,9 +257,7 @@ fn schedule_write(shared: &mut Shared, byte_count: usize) -> Instant {
         }
         _ => now,
     };
-    let nanos =
-        (byte_count as u64).saturating_mul(NANOS_PER_SECOND) / u64::from(LINK_BYTES_PER_SECOND);
-    let end = start + Duration::from_nanos(nanos);
+    let end = start + Duration::from_secs(byte_count as u64) / LINK_BYTES_PER_SECOND;
     shared.link_free_at = Some(end);
     end
 }

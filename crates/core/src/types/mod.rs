@@ -5,6 +5,7 @@ pub mod engine;
 pub mod frame;
 pub mod layout;
 pub mod power;
+pub mod quit;
 pub mod screen;
 pub mod settings;
 pub mod simulated_screen_control;

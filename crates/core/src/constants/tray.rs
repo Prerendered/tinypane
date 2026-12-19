@@ -17,6 +17,9 @@ pub const STATUS_SIMULATED: &str = "running on a simulated screen";
 /// Follows the port name.
 pub const STATUS_PORT_BUSY_SUFFIX: &str = " is in use by another program";
 
+/// The menu entry that ends the Core.
+pub const QUIT_LABEL: &str = "Quit TinyPane";
+
 /// A longer name would make the menu too wide.
 pub const MAX_TRAY_NAME_CHARS: usize = 40;
 

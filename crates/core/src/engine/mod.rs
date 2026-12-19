@@ -7,6 +7,7 @@ pub mod engine_task;
 pub mod log_file;
 pub mod logging;
 pub mod power;
+pub mod quit;
 pub mod redraw_schedule;
 pub mod screen;
 pub mod settings;

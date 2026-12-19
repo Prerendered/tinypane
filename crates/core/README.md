@@ -25,6 +25,9 @@ two redraws of the whole picture: 1 to 1440, 0 turns it off, 60 when missing.
 The exe opens the real Screen unless `TINYPANE_SCREEN=simulated` is set; `bash scripts/dev.sh core`
 sets it.
 
+Quit from the Tray icon ends it with the Screen dark. Ending the process any other way leaves the
+last picture on the Screen.
+
 The Bring-up test checks a real Screen with one command, in the repo folder, in PowerShell or a
 VS Code terminal (not "Run as administrator"):
 

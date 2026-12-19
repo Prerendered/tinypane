@@ -3,29 +3,34 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
+use crate::constants::quit::{QUIT_DEADLINE, QUIT_RESERVE};
+use crate::constants::screen::SCREEN_STOP_LIMIT;
 use crate::engine::engine_poster::EnginePoster;
 use crate::engine::engine_task::{Engine, run_engine};
 use crate::engine::power::subscribe_power_events;
+use crate::engine::quit::{CoreParts, QuitRequester};
 use crate::engine::screen::start_screen;
 use crate::engine::settings::{calculate_recovery_interval, load_settings};
 use crate::engine::start_options::StartOptionsError;
 use crate::features::screen::bring_up_test::BringUpTestError;
-use crate::features::screen::screen_thread::{ScreenHandle, ScreenThread};
+use crate::features::screen::screen_thread::ScreenHandle;
 use crate::features::screen::simulated_screen::SimulatedScreen;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
-use crate::platform::power_events::PowerEventSubscription;
 use crate::platform::tray_icon::TrayIcon;
 use crate::platform::{CorePlatform, MessageLoop, MessageLoopStopper};
-use crate::types::engine::{EngineHandle, EngineMessage};
+use crate::types::engine::EngineHandle;
+use crate::types::quit::QuitReason;
 use crate::types::start_options::StartOptions;
+use crate::types::tray::TrayAction;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -55,6 +60,8 @@ pub enum CoreError {
     BringUpTestNeedsConsole,
     #[error("could not start the screen thread")]
     ScreenThreadStart { source: io::Error },
+    #[error("the screen did not stop in time")]
+    ScreenStopTimedOut,
     #[error("the engine stopped unexpectedly")]
     EngineStopped,
 }
@@ -97,17 +104,12 @@ pub fn claim_data_folder(
 /// A started Core: the Engine thread runs, and the thread that calls `run` becomes the
 /// message loop's.
 pub struct RunningCore {
-    // First, so it is dropped first: no late resume lights a Screen that is being given up.
-    power_subscription: Option<Box<dyn PowerEventSubscription>>,
+    parts: CoreParts,
     engine: EngineHandle,
-    engine_poster: EnginePoster,
     tray_icon: Arc<dyn TrayIcon>,
-    engine_thread: JoinHandle<()>,
-    stop_engine: oneshot::Sender<()>,
     message_loop: MessageLoop,
-    screen_thread: ScreenThread,
     simulated_screen: Option<SimulatedScreen>,
-    claimed: ClaimedDataFolder,
+    quit_requester: QuitRequester,
 }
 
 impl fmt::Debug for RunningCore {
@@ -124,9 +126,27 @@ pub fn start_core(
     options: &StartOptions,
     platform: &CorePlatform,
 ) -> Result<RunningCore, CoreError> {
+    start_core_with_quit_deadline(claimed, options, platform, QUIT_DEADLINE)
+}
+
+/// `start_core` with another time limit for a Quit. Tests give a longer one, so a slow machine
+/// cannot end them.
+pub fn start_core_with_quit_deadline(
+    claimed: ClaimedDataFolder,
+    options: &StartOptions,
+    platform: &CorePlatform,
+    quit_deadline: Duration,
+) -> Result<RunningCore, CoreError> {
     let settings = load_settings(claimed.data_folder());
     let recovery_interval = calculate_recovery_interval(&settings);
     let message_loop = MessageLoop::new().map_err(|source| CoreError::MessageLoop { source })?;
+    let tray_icon = Arc::clone(&platform.tray_icon);
+    let quit_requester = QuitRequester::new(
+        message_loop.stopper(),
+        Arc::clone(&tray_icon),
+        Arc::clone(&platform.process_exit),
+        quit_deadline,
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -134,10 +154,9 @@ pub fn start_core(
     let (sender, receiver) = mpsc::channel(ENGINE_QUEUE_CAPACITY);
     let engine = EngineHandle::new(sender);
     let engine_poster = EnginePoster::new(engine.clone(), runtime.handle().clone());
-    let tray_icon = Arc::clone(&platform.tray_icon);
     let engine_tray_icon = Arc::clone(&tray_icon);
     let (stop_engine, engine_stopped) = oneshot::channel();
-    let guard = StopMessageLoopOnDrop(message_loop.stopper());
+    let guard = EndMessageLoopOnDrop(quit_requester.clone());
     let engine_thread = std::thread::Builder::new()
         .name(ENGINE_THREAD_NAME.to_owned())
         .spawn(move || {
@@ -151,7 +170,7 @@ pub fn start_core(
         })
         .map_err(|source| CoreError::EngineStart { source })?;
     let (screen_thread, simulated_screen) =
-        match start_screen(options, engine_poster.clone(), recovery_interval) {
+        match start_screen(options, engine_poster, recovery_interval) {
             Ok(started) => started,
             Err(error) => {
                 let _ = stop_engine.send(());
@@ -163,26 +182,76 @@ pub fn start_core(
         subscribe_power_events(platform.power_events.as_ref(), screen_thread.handle());
     info!("the core is running");
     Ok(RunningCore {
-        power_subscription,
+        parts: CoreParts::new(
+            power_subscription,
+            stop_engine,
+            engine_thread,
+            screen_thread,
+            claimed,
+        ),
         engine,
-        engine_poster,
         tray_icon,
-        engine_thread,
-        stop_engine,
         message_loop,
-        screen_thread,
         simulated_screen,
-        claimed,
+        quit_requester,
     })
 }
 
-/// However the Engine thread ends, a panic included, the main thread must not keep waiting.
-struct StopMessageLoopOnDrop(MessageLoopStopper);
+/// However the Engine thread ends, a panic included, the main thread must not keep waiting, and
+/// a menu that is open must not hold it.
+struct EndMessageLoopOnDrop(QuitRequester);
 
-impl Drop for StopMessageLoopOnDrop {
+impl Drop for EndMessageLoopOnDrop {
     fn drop(&mut self) {
-        self.0.stop();
+        self.0.end_message_loop();
     }
+}
+
+/// What a Quit gave, in a form that can be given more than once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutDownOutcome {
+    Done,
+    ScreenStopTimedOut,
+    EngineStopped,
+}
+
+impl ShutDownOutcome {
+    fn into_result(self) -> Result<(), CoreError> {
+        match self {
+            ShutDownOutcome::Done => Ok(()),
+            ShutDownOutcome::ScreenStopTimedOut => Err(CoreError::ScreenStopTimedOut),
+            ShutDownOutcome::EngineStopped => Err(CoreError::EngineStopped),
+        }
+    }
+}
+
+/// What the callbacks of the Tray icon and `run` share: the parts to end, and what ending them
+/// gave.
+struct QuitState {
+    parts: Option<CoreParts>,
+    outcome: Option<ShutDownOutcome>,
+}
+
+/// Runs the sequence once, holding the lock while it runs: a second caller on another thread
+/// waits for the end. On the main thread there is never a second one inside, because the sequence
+/// handles no messages.
+fn shut_down_once(state: &Mutex<QuitState>, quit_requester: &QuitRequester) -> ShutDownOutcome {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(parts) = state.parts.take() {
+        let screen_limit = quit_requester.time_left().saturating_sub(QUIT_RESERVE);
+        state.outcome = Some(match parts.shut_down(screen_limit) {
+            Ok(()) => ShutDownOutcome::Done,
+            Err(CoreError::ScreenStopTimedOut) => ShutDownOutcome::ScreenStopTimedOut,
+            Err(_) => ShutDownOutcome::EngineStopped,
+        });
+    }
+    // No outcome without parts can only mean that the sequence panicked.
+    state.outcome.unwrap_or(ShutDownOutcome::EngineStopped)
+}
+
+fn quit(state: &Mutex<QuitState>, quit_requester: &QuitRequester, reason: QuitReason) {
+    quit_requester.request(reason);
+    shut_down_once(state, quit_requester);
 }
 
 impl RunningCore {
@@ -191,7 +260,7 @@ impl RunningCore {
     }
 
     pub fn screen(&self) -> &ScreenHandle {
-        self.screen_thread.handle()
+        self.parts.screen()
     }
 
     pub fn simulated_screen(&self) -> Option<&SimulatedScreen> {
@@ -202,34 +271,56 @@ impl RunningCore {
         self.message_loop.stopper()
     }
 
-    /// Blocks in the message loop until a stopper is used, then shuts down and takes the Tray
-    /// icon away.
+    pub fn quit_requester(&self) -> &QuitRequester {
+        &self.quit_requester
+    }
+
+    /// Blocks in the message loop until a Quit or a stopper ends it, then shuts down within the
+    /// Quit's time limit and takes the Tray icon away last. A Quit from the menu or from Windows
+    /// runs the whole sequence from inside the message loop.
     pub fn run(self) -> Result<(), CoreError> {
-        let engine_poster = self.engine_poster.clone();
-        let on_action =
-            move |action| engine_poster.post(EngineMessage::TrayActionChosen { action });
-        if let Err(error) = self.tray_icon.add(Box::new(on_action)) {
+        let quit_requester = self.quit_requester.clone();
+        let state = Arc::new(Mutex::new(QuitState {
+            parts: Some(self.parts),
+            outcome: None,
+        }));
+        let action_state = Arc::clone(&state);
+        let action_requester = quit_requester.clone();
+        let on_action = move |action| match action {
+            TrayAction::Quit => quit(&action_state, &action_requester, QuitReason::TrayIcon),
+        };
+        let request_state = Arc::clone(&state);
+        let request_requester = quit_requester.clone();
+        let on_quit_request = move |reason| quit(&request_state, &request_requester, reason);
+        if let Err(error) = self
+            .tray_icon
+            .add(Box::new(on_action), Box::new(on_quit_request))
+        {
             warn!(%error, "the tray icon cannot be added; the core runs on without it");
         }
         let loop_result = self
             .message_loop
             .run()
             .map_err(|source| CoreError::MessageLoop { source });
-        let tray_icon = Arc::clone(&self.tray_icon);
-        let shut_down_result = self.shut_down();
-        tray_icon.remove();
-        loop_result.and(shut_down_result)
+        if quit_requester.start_deadline() {
+            info!("the message loop ended; the core quits");
+        }
+        let outcome = shut_down_once(&state, &quit_requester);
+        self.tray_icon.remove();
+        if outcome == ShutDownOutcome::ScreenStopTimedOut {
+            quit_requester.end_process();
+        } else {
+            quit_requester.finish();
+            info!("the core has quit");
+        }
+        loop_result.and(outcome.into_result())
     }
 
     /// Works while clones of the EngineHandle still exist: the thread is told to stop, not
-    /// waited on to run dry. The lock is released last.
-    pub fn shut_down(mut self) -> Result<(), CoreError> {
-        drop(self.power_subscription.take());
-        let _ = self.stop_engine.send(());
-        let join_result = self.engine_thread.join();
-        self.screen_thread.stop();
-        drop(self.claimed);
-        join_result.map_err(|_| CoreError::EngineStopped)
+    /// waited on to run dry. It leaves the Screen Dark and releases the lock last; no Tray icon
+    /// and no time limit.
+    pub fn shut_down(self) -> Result<(), CoreError> {
+        self.parts.shut_down(SCREEN_STOP_LIMIT)
     }
 }
 

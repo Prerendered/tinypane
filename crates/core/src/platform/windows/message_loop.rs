@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, TranslateMessage,
@@ -62,20 +62,29 @@ impl MessageLoop {
             if wait == WAIT_FAILED {
                 return Err(io::Error::last_os_error());
             }
-            drain_messages();
+            if drain_messages(event) {
+                return Ok(());
+            }
         }
     }
 }
 
-fn drain_messages() {
+/// True when the stop event was seen between two messages. A stream of posted messages would
+/// otherwise keep the loop here for ever.
+fn drain_messages(event: HANDLE) -> bool {
     let mut message = MSG::default();
-    // SAFETY: `message` is a valid out pointer; the calls only use what `PeekMessageW` wrote.
+    // SAFETY: `message` is a valid out pointer; the calls only use what `PeekMessageW` wrote;
+    // `event` is open while the caller holds the Arc.
     unsafe {
         while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
+            if WaitForSingleObject(event, 0) == WAIT_OBJECT_0 {
+                return true;
+            }
         }
     }
+    false
 }
 
 impl MessageLoopStopper {

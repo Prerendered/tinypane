@@ -1,7 +1,7 @@
 // A Screen without hardware: accepts what the real one would and rejects the rest.
 
 use std::io::{Error, ErrorKind};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,9 +21,13 @@ use crate::types::screen::{Brightness, PlugEvent, PlugEventHandler};
 #[derive(Clone)]
 pub struct SimulatedScreen {
     shared: Arc<Mutex<Shared>>,
+    /// Wakes writes blocked by the write hang when it ends or the connection dies.
+    hang_changed: Arc<Condvar>,
 }
 
 struct Shared {
+    is_write_hanging: bool,
+    blocked_write_count: usize,
     state: SimulatedScreenState,
     port_name: String,
     is_plugged: bool,
@@ -55,7 +59,10 @@ impl SimulatedScreen {
     /// Plugged in, awake, port free, full speed.
     pub fn new() -> SimulatedScreen {
         SimulatedScreen {
+            hang_changed: Arc::new(Condvar::new()),
             shared: Arc::new(Mutex::new(Shared {
+                is_write_hanging: false,
+                blocked_write_count: 0,
                 state: SimulatedScreenState::new(),
                 port_name: SIMULATED_PORT_NAME.to_string(),
                 is_plugged: true,
@@ -102,6 +109,7 @@ impl SimulatedScreen {
             shared.unplug();
             shared.plug_event_handler.clone()
         };
+        self.hang_changed.notify_all();
         report_plug_events(handler, &[PlugEvent::Unplugged]);
     }
 
@@ -116,7 +124,21 @@ impl SimulatedScreen {
             shared.is_plugged = true;
             shared.plug_event_handler.clone()
         };
+        self.hang_changed.notify_all();
         report_plug_events(handler, &[PlugEvent::Unplugged, PlugEvent::PluggedIn]);
+    }
+
+    /// `true`: from now on every write blocks before any of its bytes is taken, as a Screen that
+    /// takes nothing more. `false`: a blocked write goes on as a normal one. `unplug` ends a
+    /// blocked write with `Disconnected`. Reads are not affected.
+    pub fn set_write_hang(&self, is_hanging: bool) {
+        self.lock().is_write_hanging = is_hanging;
+        self.hang_changed.notify_all();
+    }
+
+    /// A write is waiting in the hang right now.
+    pub fn is_write_blocked(&self) -> bool {
+        self.lock().blocked_write_count > 0
     }
 
     /// A later call replaces the handler. It runs on the caller's thread of `unplug` and
@@ -210,6 +232,21 @@ impl SimulatedScreenTransport {
         }
     }
 
+    /// No time limit: a timed hang would make tests depend on the machine's speed. The condvar
+    /// releases the lock, so inspection and control never wait for the blocked write.
+    fn wait_while_hanging<'a>(&self, mut shared: MutexGuard<'a, Shared>) -> MutexGuard<'a, Shared> {
+        shared.blocked_write_count += 1;
+        while shared.is_write_hanging && shared.is_alive(self.connection) {
+            shared = self
+                .screen
+                .hang_changed
+                .wait(shared)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        shared.blocked_write_count -= 1;
+        shared
+    }
+
     fn check_connection(&self, shared: &Shared) -> Result<(), ScreenTransportError> {
         if shared.is_alive(self.connection) && !shared.is_asleep {
             Ok(())
@@ -224,6 +261,10 @@ impl ScreenTransport for SimulatedScreenTransport {
         let wake_at = {
             let mut shared = self.screen.lock();
             self.check_connection(&shared)?;
+            if shared.is_write_hanging {
+                shared = self.wait_while_hanging(shared);
+                self.check_connection(&shared)?;
+            }
             if !shared.is_link_throttled {
                 shared.state.apply_write(bytes);
                 return Ok(());

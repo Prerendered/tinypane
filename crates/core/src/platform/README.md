@@ -16,3 +16,7 @@ traits declared here; one sub-folder per OS (`windows/`) implements them.
 - Tests use fakes of these traits, so no test needs a real dialog, sensor or driver.
 - The Tray icon's two pictures are drawn in code from the table in `constants/tray.rs`
   (`tray_icon_image.rs`), so there is no image file to edit.
+- The process exit is the last resort of a Quit: it ends the process at once, whatever its
+  threads are doing.
+- The Tray icon's window is also how Windows tells the Core about sign-out, shutdown and
+  installers. `WM_CLOSE` is ignored.

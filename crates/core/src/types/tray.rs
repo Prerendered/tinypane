@@ -39,6 +39,17 @@ pub enum TrayAction {
     Quit,
 }
 
+/// Where the Tray icon's menu opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuPosition {
+    At {
+        x: i32,
+        y: i32,
+    },
+    /// Windows did not say where: the menu opens at the mouse pointer.
+    AtPointer,
+}
+
 /// One drawn icon: square, rows from top to bottom, colours as blue, green, red, alpha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayIconImage {

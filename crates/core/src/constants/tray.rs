@@ -47,6 +47,9 @@ pub const NEW_VIEW_MESSAGE: u32 = 0x8001;
 /// How Windows tells the window about a click on the icon.
 pub const ICON_EVENT_MESSAGE: u32 = 0x8002;
 
+/// "Close an open menu". It never means Quit, so another program that posts it only closes the menu.
+pub const CLOSE_MENU_MESSAGE: u32 = 0x8003;
+
 /// Tells a window's icons apart; there is one.
 pub const TRAY_ICON_ID: u32 = 1;
 

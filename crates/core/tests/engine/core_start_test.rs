@@ -1,1 +1,306 @@
 // Covers starting and shutting down the Core.
+
+use std::error::Error;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use tinypane_core::engine::core_start::{
+    CoreError, claim_data_folder, format_exit_reason, start_core,
+};
+use tinypane_core::types::engine::{EngineMessage, EngineStopped};
+use tinypane_core::types::settings::Settings;
+use tinypane_core::types::start_options::{StartOptions, Subcommand};
+
+use crate::tools::fake_platform::{RecordingLocator, build_forbidden_locator};
+use crate::tools::temp_data_folder::TempDataFolder;
+
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+fn build_options(data_folder_path: Option<PathBuf>) -> StartOptions {
+    StartOptions {
+        subcommand: Subcommand::RunCore,
+        data_folder_path,
+    }
+}
+
+fn build_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// Starts a Core on a thread of its own, the one that calls `run`, and reports how `run` ended.
+/// `before_run` is given the stopper and decides how the loop is stopped.
+fn run_core_and_wait(
+    data_folder_path: &Path,
+    before_run: impl FnOnce(tinypane_core::platform::MessageLoopStopper) + Send + 'static,
+) -> Result<(), CoreError> {
+    let options = build_options(Some(data_folder_path.to_path_buf()));
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let locator = build_forbidden_locator();
+        let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
+        let running = start_core(claimed).unwrap();
+        before_run(running.stopper());
+        let _ = sender.send(running.run());
+    });
+    receiver
+        .recv_timeout(WAIT_LIMIT)
+        .expect("run did not return in time")
+}
+
+#[test]
+fn locator_is_not_asked_when_the_options_give_a_path() {
+    let temp = TempDataFolder::create();
+    let given = temp.path().join("given");
+    let (locator, ask_count) = RecordingLocator::new(temp.path().join("default"));
+
+    let claimed = claim_data_folder(&build_options(Some(given.clone())), &locator).unwrap();
+
+    assert_eq!(ask_count.load(Ordering::SeqCst), 0);
+    assert_eq!(claimed.data_folder().path(), given.as_path());
+    assert!(!temp.path().join("default").exists());
+}
+
+#[test]
+fn locator_is_asked_once_without_a_path_and_its_path_is_used() {
+    let temp = TempDataFolder::create();
+    let default = temp.path().join("default");
+    let (locator, ask_count) = RecordingLocator::new(default.clone());
+
+    let claimed = claim_data_folder(&build_options(None), &locator).unwrap();
+
+    assert_eq!(ask_count.load(Ordering::SeqCst), 1);
+    assert_eq!(claimed.data_folder().path(), default.as_path());
+    assert!(default.is_dir());
+}
+
+#[test]
+fn claiming_a_held_folder_says_already_running_and_names_the_folder() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    let locator = build_forbidden_locator();
+    let _first = claim_data_folder(&build_options(Some(path.clone())), locator.as_ref()).unwrap();
+
+    let error = claim_data_folder(&build_options(Some(path.clone())), locator.as_ref())
+        .err()
+        .unwrap();
+
+    assert!(matches!(error, CoreError::AlreadyRunning { .. }));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "TinyPane is already running with the data folder {}",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn run_returns_after_another_thread_stops_the_loop() {
+    let temp = TempDataFolder::create();
+
+    let result = run_core_and_wait(&temp.path().join("data"), |stopper| {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            stopper.stop();
+        });
+    });
+
+    assert!(result.is_ok());
+}
+
+#[test]
+fn run_returns_when_the_loop_was_stopped_before_run() {
+    let temp = TempDataFolder::create();
+
+    let result = run_core_and_wait(&temp.path().join("data"), |stopper| stopper.stop());
+
+    assert!(result.is_ok());
+}
+
+#[test]
+fn run_releases_the_instance_lock_when_it_returns() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    run_core_and_wait(&path, |stopper| stopper.stop()).unwrap();
+
+    let locator = build_forbidden_locator();
+    let claimed = claim_data_folder(&build_options(Some(path)), locator.as_ref());
+
+    assert!(claimed.is_ok());
+}
+
+#[test]
+fn running_engine_answers_get_settings_with_the_loaded_settings() {
+    let temp = TempDataFolder::create();
+    let locator = build_forbidden_locator();
+    let claimed = claim_data_folder(
+        &build_options(Some(temp.path().join("data"))),
+        locator.as_ref(),
+    )
+    .unwrap();
+    let running = start_core(claimed).unwrap();
+
+    let settings = build_runtime().block_on(running.engine().get_settings());
+
+    assert_eq!(settings, Ok(Settings::default()));
+    running.shut_down().unwrap();
+}
+
+#[test]
+fn shut_down_returns_while_a_cloned_handle_is_alive_and_the_clone_then_gets_engine_stopped() {
+    let temp = TempDataFolder::create();
+    let locator = build_forbidden_locator();
+    let claimed = claim_data_folder(
+        &build_options(Some(temp.path().join("data"))),
+        locator.as_ref(),
+    )
+    .unwrap();
+    let running = start_core(claimed).unwrap();
+    let clone = running.engine().clone();
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let _ = sender.send(running.shut_down());
+    });
+
+    receiver
+        .recv_timeout(WAIT_LIMIT)
+        .expect("shut_down did not return while a clone was alive")
+        .unwrap();
+    let (reply, _reply_receiver) = tokio::sync::oneshot::channel();
+    let result = build_runtime().block_on(clone.send(EngineMessage::GetSettings { reply }));
+    assert_eq!(result, Err(EngineStopped));
+    assert_eq!(
+        build_runtime().block_on(clone.get_settings()),
+        Err(EngineStopped)
+    );
+}
+
+#[test]
+fn shut_down_releases_the_instance_lock() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    let locator = build_forbidden_locator();
+    let claimed = claim_data_folder(&build_options(Some(path.clone())), locator.as_ref()).unwrap();
+    let running = start_core(claimed).unwrap();
+    running.shut_down().unwrap();
+
+    let claimed_again = claim_data_folder(&build_options(Some(path)), locator.as_ref());
+
+    assert!(claimed_again.is_ok());
+}
+
+#[derive(Debug)]
+struct Inner;
+
+impl fmt::Display for Inner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "inner reason")
+    }
+}
+
+impl Error for Inner {}
+
+#[derive(Debug)]
+struct Middle(Inner);
+
+impl fmt::Display for Middle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "middle\r\nreason")
+    }
+}
+
+impl Error for Middle {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+#[derive(Debug)]
+struct Outer(Middle);
+
+impl fmt::Display for Outer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "outer\nreason")
+    }
+}
+
+impl Error for Outer {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn exit_reason_joins_the_source_chain_with_colons() {
+    let reason = format_exit_reason(&Outer(Middle(Inner)));
+
+    let flattened: Vec<&str> = reason.split(": ").collect();
+    assert_eq!(flattened.len(), 3);
+    assert!(flattened[0].starts_with("outer") && flattened[0].ends_with("reason"));
+    assert!(flattened[1].starts_with("middle") && flattened[1].ends_with("reason"));
+    assert_eq!(flattened[2], "inner reason");
+}
+
+#[test]
+fn exit_reason_has_no_line_break() {
+    let reason = format_exit_reason(&Outer(Middle(Inner)));
+
+    assert!(!reason.contains('\n') && !reason.contains('\r'));
+}
+
+#[test]
+fn exit_reason_turns_a_line_break_into_a_space() {
+    let reason = format_exit_reason(&LineBreak);
+
+    assert_eq!(reason, "first second");
+}
+
+#[derive(Debug)]
+struct LineBreak;
+
+impl fmt::Display for LineBreak {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "first\nsecond")
+    }
+}
+
+impl Error for LineBreak {}
+
+#[test]
+fn exit_reason_of_a_plain_error_is_its_message() {
+    assert_eq!(format_exit_reason(&Inner), "inner reason");
+}
+
+#[test]
+fn exit_reason_of_running_as_admin_is_the_one_line_message() {
+    let reason = format_exit_reason(&CoreError::RunsAsAdmin);
+
+    assert_eq!(
+        reason,
+        "TinyPane does not run with administrator rights; start it without \"Run as administrator\""
+    );
+}
+
+#[test]
+fn exit_reason_of_a_held_lock_is_the_one_line_message() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    let locator = build_forbidden_locator();
+    let _first = claim_data_folder(&build_options(Some(path.clone())), locator.as_ref()).unwrap();
+    let error = claim_data_folder(&build_options(Some(path)), locator.as_ref())
+        .err()
+        .unwrap();
+
+    let reason = format_exit_reason(&error);
+
+    assert!(reason.contains("already running"));
+    assert!(!reason.contains('\n'));
+}

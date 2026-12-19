@@ -3,12 +3,14 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
+use crate::engine::engine_poster::EnginePoster;
 use crate::engine::engine_task::{Engine, run_engine};
 use crate::engine::screen::start_screen;
 use crate::engine::settings::load_settings;
@@ -18,8 +20,9 @@ use crate::features::screen::screen_thread::{ScreenHandle, ScreenThread};
 use crate::features::screen::simulated_screen::SimulatedScreen;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
-use crate::platform::{MessageLoop, MessageLoopStopper};
-use crate::types::engine::EngineHandle;
+use crate::platform::tray_icon::TrayIcon;
+use crate::platform::{CorePlatform, MessageLoop, MessageLoopStopper};
+use crate::types::engine::{EngineHandle, EngineMessage};
 use crate::types::start_options::StartOptions;
 
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +96,8 @@ pub fn claim_data_folder(
 /// message loop's.
 pub struct RunningCore {
     engine: EngineHandle,
+    engine_poster: EnginePoster,
+    tray_icon: Arc<dyn TrayIcon>,
     engine_thread: JoinHandle<()>,
     stop_engine: oneshot::Sender<()>,
     message_loop: MessageLoop,
@@ -113,6 +118,7 @@ impl fmt::Debug for RunningCore {
 pub fn start_core(
     claimed: ClaimedDataFolder,
     options: &StartOptions,
+    platform: &CorePlatform,
 ) -> Result<RunningCore, CoreError> {
     let settings = load_settings(claimed.data_folder());
     let message_loop = MessageLoop::new().map_err(|source| CoreError::MessageLoop { source })?;
@@ -121,6 +127,10 @@ pub fn start_core(
         .build()
         .map_err(|source| CoreError::EngineStart { source })?;
     let (sender, receiver) = mpsc::channel(ENGINE_QUEUE_CAPACITY);
+    let engine = EngineHandle::new(sender);
+    let engine_poster = EnginePoster::new(engine.clone(), runtime.handle().clone());
+    let tray_icon = Arc::clone(&platform.tray_icon);
+    let engine_tray_icon = Arc::clone(&tray_icon);
     let (stop_engine, engine_stopped) = oneshot::channel();
     let guard = StopMessageLoopOnDrop(message_loop.stopper());
     let engine_thread = std::thread::Builder::new()
@@ -129,13 +139,13 @@ pub fn start_core(
             let _guard = guard;
             runtime.block_on(async {
                 tokio::select! {
-                    () = run_engine(Engine::new(settings), receiver) => {}
+                    () = run_engine(Engine::new(settings, engine_tray_icon), receiver) => {}
                     _ = engine_stopped => {}
                 }
             });
         })
         .map_err(|source| CoreError::EngineStart { source })?;
-    let (screen_thread, simulated_screen) = match start_screen(options) {
+    let (screen_thread, simulated_screen) = match start_screen(options, engine_poster.clone()) {
         Ok(started) => started,
         Err(error) => {
             let _ = stop_engine.send(());
@@ -145,7 +155,9 @@ pub fn start_core(
     };
     info!("the core is running");
     Ok(RunningCore {
-        engine: EngineHandle::new(sender),
+        engine,
+        engine_poster,
+        tray_icon,
         engine_thread,
         stop_engine,
         message_loop,
@@ -181,13 +193,22 @@ impl RunningCore {
         self.message_loop.stopper()
     }
 
-    /// Blocks in the message loop until a stopper is used, then shuts down.
+    /// Blocks in the message loop until a stopper is used, then shuts down and takes the Tray
+    /// icon away.
     pub fn run(self) -> Result<(), CoreError> {
+        let engine_poster = self.engine_poster.clone();
+        let on_action =
+            move |action| engine_poster.post(EngineMessage::TrayActionChosen { action });
+        if let Err(error) = self.tray_icon.add(Box::new(on_action)) {
+            warn!(%error, "the tray icon cannot be added; the core runs on without it");
+        }
         let loop_result = self
             .message_loop
             .run()
             .map_err(|source| CoreError::MessageLoop { source });
+        let tray_icon = Arc::clone(&self.tray_icon);
         let shut_down_result = self.shut_down();
+        tray_icon.remove();
         loop_result.and(shut_down_result)
     }
 

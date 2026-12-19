@@ -18,13 +18,18 @@ pub use self::windows::{
     plug_watch::{PlugWatch, parse_plug_event},
 };
 
+use std::sync::Arc;
+
 use self::data_folder::DataFolderLocator;
 use self::process_rights::ProcessRights;
+use self::tray_icon::TrayIcon;
 
 /// The OS services the core uses, built once on the main thread; tests pass fakes.
 pub struct CorePlatform {
     pub process_rights: Box<dyn ProcessRights>,
     pub data_folder_locator: Box<dyn DataFolderLocator>,
+    /// Shared: the Engine thread and the main thread both use it.
+    pub tray_icon: Arc<dyn TrayIcon>,
 }
 
 #[cfg(windows)]
@@ -32,5 +37,6 @@ pub fn build_platform() -> CorePlatform {
     CorePlatform {
         process_rights: Box::new(self::windows::process_rights::WindowsProcessRights),
         data_folder_locator: Box::new(self::windows::data_folder::WindowsDataFolderLocator),
+        tray_icon: Arc::new(self::windows::tray_icon::WindowsTrayIcon::new()),
     }
 }

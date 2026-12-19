@@ -35,6 +35,36 @@ pub const TRAY_ICON_FILL_PROBLEM: [u8; 3] = [0xf7, 0xb6, 0x39];
 /// Keeps both icons readable on a light and on a dark taskbar; also the colour of the mark.
 pub const TRAY_ICON_HALO: [u8; 3] = [0, 0, 0];
 
+/// The window that gets the icon's clicks; it is never visible.
+pub const TRAY_WINDOW_CLASS: &str = "TinyPaneTrayIcon";
+
+/// The registered name of the message Windows Explorer sends when its taskbar is new.
+pub const TASKBAR_CREATED_MESSAGE: &str = "TaskbarCreated";
+
+/// "Show the newest Tray view"; Windows leaves 0x8000 to 0xBFFF to each program.
+pub const NEW_VIEW_MESSAGE: u32 = 0x8001;
+
+/// How Windows tells the window about a click on the icon.
+pub const ICON_EVENT_MESSAGE: u32 = 0x8002;
+
+/// Tells a window's icons apart; there is one.
+pub const TRAY_ICON_ID: u32 = 1;
+
+/// The one icon format version Windows accepts.
+pub const ICON_FORMAT_VERSION: u32 = 0x0003_0000;
+
+/// Length of the header in front of an icon's pixels.
+pub const ICON_HEADER_BYTES: u32 = 40;
+
+/// An icon bitmap has one colour plane.
+pub const ICON_PLANES: u16 = 1;
+
+/// Blue, green, red and alpha, one byte each.
+pub const ICON_BITS_PER_PIXEL: u16 = 32;
+
+/// Every drawn pixel is either solid or fully transparent: no soft edges.
+pub const ICON_OPAQUE_ALPHA: u8 = 255;
+
 /// Smallest first; Windows asks for these sizes at 100, 125, 150 and 200 % scaling.
 pub const TRAY_ICON_SHAPES: [TrayIconShape; 4] = [
     TrayIconShape {

@@ -24,6 +24,7 @@ fn build_options(data_folder_path: Option<PathBuf>) -> StartOptions {
     StartOptions {
         subcommand: Subcommand::RunCore,
         data_folder_path,
+        is_screen_simulated: true,
     }
 }
 

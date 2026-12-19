@@ -25,6 +25,20 @@ pub fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, captured)
 }
 
+/// Like `capture_logs`, but for every thread of the process, from now on.
+///
+/// The process-wide default subscriber can be set once, so call this only in a test that runs
+/// in a process of its own. The lines have the form `capture_logs` gives.
+pub fn install_log_capture() -> Arc<Mutex<Vec<String>>> {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = LineSubscriber {
+        lines: Arc::clone(&lines),
+    };
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("another subscriber is already the default of this process");
+    lines
+}
+
 struct LineSubscriber {
     lines: Arc<Mutex<Vec<String>>>,
 }

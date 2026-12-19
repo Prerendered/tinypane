@@ -11,3 +11,10 @@ host, shows permission prompts and serves the Local API. It never runs as admin.
 - Imports go one way: `main` → `engine` → `features` → `platform`, `types`, `constants`.
 - It must stay small: no browser engine, no GPU, no always-on timers faster than a
   visible component needs. Every addition is measured with `scripts/measure-budget.ps1`.
+
+## Running it from a terminal
+
+The release exe has no console, so a shell does not wait for it. Use
+`tinypane-core ... | Out-Host` in PowerShell (it also sets `$LASTEXITCODE`) or
+`start /wait tinypane-core ...` in cmd; Git Bash waits by itself. The log is `logs/core.log`
+in the data folder.

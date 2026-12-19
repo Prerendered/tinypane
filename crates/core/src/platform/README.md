@@ -6,7 +6,8 @@ traits declared here; one sub-folder per OS (`windows/`) implements them.
 - A trait per need: permission prompt, sensors, power events, start with Windows,
   component host confinement, data folder, process rights, helper link, Tray icon. The
   message loop, the instance lock and the Plug watch are concrete: tests can run the real ones
-  safely (registering the Plug watch opens no port).
+  safely (registering the Plug watch opens no port). Power events are the PC sleeping and
+  waking; locking Windows is not listened to.
 - `windows/` is reached only through `platform`'s re-exports; nothing outside this folder
   writes `windows::`.
 - `#[cfg(windows)]`, Win32 calls and `unsafe` appear nowhere else in the core;

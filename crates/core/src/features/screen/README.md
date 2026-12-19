@@ -16,4 +16,7 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
 - The start Frame has an edge line and four marks, one per corner: solid square top-left,
   ring top-right, plus bottom-left, stairs bottom-right.
 - The screen thread searches by USB ids with growing delays and never gives up; while
-  connected it has no timer, an unplug comes as a Plug event from Windows.
+  connected its only timer is the Recovery redraw, an unplug comes as a Plug event from Windows.
+- `redraw_schedule.rs` holds every decision on going Dark, being lit and the Recovery redraw.
+  While Dark the port is closed and nothing is drawn, searched or reported; `light_screen` is the
+  only way out.

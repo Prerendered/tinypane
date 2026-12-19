@@ -12,14 +12,16 @@ use tracing::{info, warn};
 use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
 use crate::engine::engine_poster::EnginePoster;
 use crate::engine::engine_task::{Engine, run_engine};
+use crate::engine::power::subscribe_power_events;
 use crate::engine::screen::start_screen;
-use crate::engine::settings::load_settings;
+use crate::engine::settings::{calculate_recovery_interval, load_settings};
 use crate::engine::start_options::StartOptionsError;
 use crate::features::screen::bring_up_test::BringUpTestError;
 use crate::features::screen::screen_thread::{ScreenHandle, ScreenThread};
 use crate::features::screen::simulated_screen::SimulatedScreen;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
+use crate::platform::power_events::PowerEventSubscription;
 use crate::platform::tray_icon::TrayIcon;
 use crate::platform::{CorePlatform, MessageLoop, MessageLoopStopper};
 use crate::types::engine::{EngineHandle, EngineMessage};
@@ -95,6 +97,8 @@ pub fn claim_data_folder(
 /// A started Core: the Engine thread runs, and the thread that calls `run` becomes the
 /// message loop's.
 pub struct RunningCore {
+    // First, so it is dropped first: no late resume lights a Screen that is being given up.
+    power_subscription: Option<Box<dyn PowerEventSubscription>>,
     engine: EngineHandle,
     engine_poster: EnginePoster,
     tray_icon: Arc<dyn TrayIcon>,
@@ -121,6 +125,7 @@ pub fn start_core(
     platform: &CorePlatform,
 ) -> Result<RunningCore, CoreError> {
     let settings = load_settings(claimed.data_folder());
+    let recovery_interval = calculate_recovery_interval(&settings);
     let message_loop = MessageLoop::new().map_err(|source| CoreError::MessageLoop { source })?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -145,16 +150,20 @@ pub fn start_core(
             });
         })
         .map_err(|source| CoreError::EngineStart { source })?;
-    let (screen_thread, simulated_screen) = match start_screen(options, engine_poster.clone()) {
-        Ok(started) => started,
-        Err(error) => {
-            let _ = stop_engine.send(());
-            let _ = engine_thread.join();
-            return Err(error);
-        }
-    };
+    let (screen_thread, simulated_screen) =
+        match start_screen(options, engine_poster.clone(), recovery_interval) {
+            Ok(started) => started,
+            Err(error) => {
+                let _ = stop_engine.send(());
+                let _ = engine_thread.join();
+                return Err(error);
+            }
+        };
+    let power_subscription =
+        subscribe_power_events(platform.power_events.as_ref(), screen_thread.handle());
     info!("the core is running");
     Ok(RunningCore {
+        power_subscription,
         engine,
         engine_poster,
         tray_icon,
@@ -214,7 +223,8 @@ impl RunningCore {
 
     /// Works while clones of the EngineHandle still exist: the thread is told to stop, not
     /// waited on to run dry. The lock is released last.
-    pub fn shut_down(self) -> Result<(), CoreError> {
+    pub fn shut_down(mut self) -> Result<(), CoreError> {
+        drop(self.power_subscription.take());
         let _ = self.stop_engine.send(());
         let join_result = self.engine_thread.join();
         self.screen_thread.stop();

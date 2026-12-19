@@ -1,7 +1,10 @@
 // Starts the screen thread on the real or the Simulated screen.
 
+use std::time::Duration;
+
 use tracing::info;
 
+use crate::constants::power::RECOVERY_REDRAW_UNIT;
 use crate::engine::core_start::CoreError;
 use crate::engine::engine_poster::EnginePoster;
 use crate::features::screen::screen_connector::{ScreenConnector, SerialConnector};
@@ -29,18 +32,37 @@ pub fn build_screen_connector(
 pub fn start_screen(
     options: &StartOptions,
     engine_poster: EnginePoster,
+    recovery_interval: Option<Duration>,
 ) -> Result<(ScreenThread, Option<SimulatedScreen>), CoreError> {
     let (connector, simulated_screen) = build_screen_connector(options.is_screen_simulated);
     info!(
         is_screen_simulated = options.is_screen_simulated,
+        recovery_redraw = %describe_recovery_interval(recovery_interval),
         "the screen thread starts"
     );
-    let screen_thread = spawn_screen_thread(connector, Brightness::DEFAULT, move |status| {
-        engine_poster.post(EngineMessage::ScreenStatusChanged { status });
-    })
+    let screen_thread = spawn_screen_thread(
+        connector,
+        Brightness::DEFAULT,
+        recovery_interval,
+        move |status| {
+            engine_poster.post(EngineMessage::ScreenStatusChanged { status });
+        },
+    )
     .map_err(|source| CoreError::ScreenThreadStart { source })?;
     screen_thread
         .handle()
         .publish_frame(build_start_frame(Orientation::Portrait));
     Ok((screen_thread, simulated_screen))
+}
+
+fn describe_recovery_interval(recovery_interval: Option<Duration>) -> String {
+    recovery_interval.map_or_else(
+        || "off".to_owned(),
+        |interval| {
+            format!(
+                "every {} minutes",
+                interval.as_secs() / RECOVERY_REDRAW_UNIT.as_secs()
+            )
+        },
+    )
 }

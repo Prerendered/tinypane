@@ -8,7 +8,6 @@ pub mod log_file;
 pub mod logging;
 pub mod power;
 pub mod quit;
-pub mod redraw_schedule;
 pub mod screen;
 pub mod settings;
 pub mod simulated_screen_control;

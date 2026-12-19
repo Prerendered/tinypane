@@ -19,6 +19,9 @@ The release exe has no console, so a shell does not wait for it. Use
 `start /wait tinypane-core ...` in cmd; Git Bash waits by itself. The log is `logs/core.log`
 in the data folder.
 
+`settings.json` in the data folder is read at start. `recoveryRedrawMinutes` is the time between
+two redraws of the whole picture: 1 to 1440, 0 turns it off, 60 when missing.
+
 The exe opens the real Screen unless `TINYPANE_SCREEN=simulated` is set; `bash scripts/dev.sh core`
 sets it.
 

@@ -11,6 +11,7 @@ use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
 use crate::engine::engine_task::{Engine, run_engine};
 use crate::engine::settings::load_settings;
 use crate::engine::start_options::StartOptionsError;
+use crate::features::screen::bring_up_test::BringUpTestError;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
 use crate::platform::{MessageLoop, MessageLoopStopper};
@@ -37,6 +38,12 @@ pub enum CoreError {
     EngineStart { source: io::Error },
     #[error("the Windows message loop failed")]
     MessageLoop { source: io::Error },
+    #[error(transparent)]
+    BringUpTest(#[from] BringUpTestError),
+    #[error(
+        "the Bring-up test needs the debug build, because this one cannot read the keyboard; run \"cargo build -p tinypane-core\" and then \"target\\debug\\tinypane-core.exe bring-up-test\""
+    )]
+    BringUpTestNeedsConsole,
     #[error("the engine stopped unexpectedly")]
     EngineStopped,
 }

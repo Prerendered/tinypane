@@ -18,3 +18,17 @@ The release exe has no console, so a shell does not wait for it. Use
 `tinypane-core ... | Out-Host` in PowerShell (it also sets `$LASTEXITCODE`) or
 `start /wait tinypane-core ...` in cmd; Git Bash waits by itself. The log is `logs/core.log`
 in the data folder.
+
+The Bring-up test checks a real Screen with one command, in the repo folder, in PowerShell or a
+VS Code terminal (not "Run as administrator"):
+
+```
+cargo build -p tinypane-core
+.\target\debug\tinypane-core.exe bring-up-test
+```
+
+- It needs the debug build: the release exe shares the keyboard with the shell, loses the
+  answers, and refuses with one line.
+- Its report is only shown in the window at the end. Nothing is written to the data folder or
+  the log.
+- `bash scripts/dev.sh core bring-up-test` runs it on the Simulated screen.

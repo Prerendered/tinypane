@@ -15,6 +15,7 @@ mod windows;
 pub use self::windows::{
     message_loop::{MessageLoop, MessageLoopStopper},
     parent_console::attach_parent_console,
+    plug_watch::{PlugWatch, parse_plug_event},
 };
 
 use self::data_folder::DataFolderLocator;

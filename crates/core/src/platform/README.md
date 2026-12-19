@@ -3,8 +3,9 @@
 The only folder in the core that may contain OS-specific code. Features depend on the
 traits declared here; one sub-folder per OS (`windows/`) implements them.
 
-- A trait per need: permission prompt, sensors, power events, start with Windows,
-  component host confinement, data folder, process rights, helper link. The message loop
+  component host confinement, data folder, process rights, helper link. The message loop,
+  the instance lock and the Plug watch are concrete: tests can run the real ones safely
+  (registering the Plug watch opens no port).
   and the instance lock are concrete: tests can run the real ones safely.
 - `windows/` is reached only through `platform`'s re-exports; nothing outside this folder
   writes `windows::`.

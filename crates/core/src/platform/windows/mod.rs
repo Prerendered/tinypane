@@ -3,6 +3,7 @@
 pub mod data_folder;
 pub mod message_loop;
 pub mod parent_console;
+pub mod plug_watch;
 pub mod power_events;
 pub mod process_exit;
 pub mod process_rights;

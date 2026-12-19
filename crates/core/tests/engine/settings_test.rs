@@ -1,9 +1,13 @@
 // Covers loading and saving the Settings, broken files included.
 
 use std::fs;
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt;
 
 use tinypane_core::constants::data_folder::{BROKEN_FILE_SUFFIX, TEMPORARY_FILE_SUFFIX};
-use tinypane_core::constants::settings::{MAX_SETTINGS_BYTES, SETTINGS_FILE_NAME};
+use tinypane_core::constants::settings::{
+    MAX_LOGGED_SETTING_PROBLEMS, MAX_SETTINGS_BYTES, SETTINGS_FILE_NAME,
+};
 use tinypane_core::engine::settings::{
     SettingProblem, SettingsError, load_settings, parse_settings, save_settings,
 };
@@ -117,6 +121,7 @@ fn settings_file_that_is_a_folder_gives_defaults_and_one_warning() {
 
     assert_eq!(settings, Settings::default());
     assert_eq!(count_level(&lines, "WARN"), 1, "{lines:?}");
+    assert!(temp.path().join(SETTINGS_FILE_NAME).is_dir());
 }
 
 #[test]
@@ -271,4 +276,98 @@ fn parse_refuses_what_is_not_an_object() {
             "{text:?} was accepted"
         );
     }
+}
+
+/// FILE_SHARE_DELETE only: nobody else may read the file, but it could still be renamed, so
+/// only a rule that keeps an unreadable file in place passes.
+const SHARE_DELETE_ONLY: u32 = 4;
+
+#[test]
+fn valid_file_held_open_without_read_sharing_stays_in_place_and_loads_later() {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    let settings_path = temp.path().join(SETTINGS_FILE_NAME);
+    fs::write(&settings_path, b"{}").unwrap();
+    let holder = OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_DELETE_ONLY)
+        .open(&settings_path)
+        .unwrap();
+
+    let (held_settings, held_lines) = capture_logs(|| load_settings(&data_folder));
+
+    assert_eq!(held_settings, Settings::default());
+    assert_eq!(count_level(&held_lines, "WARN"), 1, "{held_lines:?}");
+    assert!(settings_path.is_file());
+    assert!(
+        !temp
+            .path()
+            .join(format!("{SETTINGS_FILE_NAME}{BROKEN_FILE_SUFFIX}"))
+            .exists()
+    );
+    drop(holder);
+    let (later_settings, later_lines) = capture_logs(|| load_settings(&data_folder));
+    assert_eq!(later_settings, Settings::default());
+    assert_eq!(count_level(&later_lines, "WARN"), 0, "{later_lines:?}");
+    assert_eq!(fs::read(&settings_path).unwrap(), b"{}");
+}
+
+fn load_with_unknown_settings(count: usize) -> Vec<String> {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    let members: Vec<String> = (0..count)
+        .map(|number| format!("\"s{number}\": 1"))
+        .collect();
+    fs::write(
+        temp.path().join(SETTINGS_FILE_NAME),
+        format!("{{{}}}", members.join(",")),
+    )
+    .unwrap();
+    capture_logs(|| load_settings(&data_folder)).1
+}
+
+#[test]
+fn refused_settings_up_to_the_cap_get_one_warning_each() {
+    let lines = load_with_unknown_settings(MAX_LOGGED_SETTING_PROBLEMS);
+
+    assert_eq!(
+        count_level(&lines, "WARN"),
+        MAX_LOGGED_SETTING_PROBLEMS,
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn refused_settings_over_the_cap_get_one_more_warning_with_the_count_of_the_rest() {
+    let lines = load_with_unknown_settings(MAX_LOGGED_SETTING_PROBLEMS + 1);
+
+    assert_eq!(
+        count_level(&lines, "WARN"),
+        MAX_LOGGED_SETTING_PROBLEMS + 1,
+        "{lines:?}"
+    );
+    assert!(lines.last().unwrap().contains("count=1"), "{lines:?}");
+}
+
+#[test]
+fn file_of_short_unknown_keys_at_the_size_limit_logs_the_cap_plus_one_warning() {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    let mut text = String::from("{");
+    let mut number = 0;
+    while text.len() + 40 < MAX_SETTINGS_BYTES {
+        text.push_str(&format!("\"k{number}\":1,"));
+        number += 1;
+    }
+    text.push_str("\"last\":1}");
+    assert!(text.len() <= MAX_SETTINGS_BYTES && number > 1_000);
+    fs::write(temp.path().join(SETTINGS_FILE_NAME), text).unwrap();
+
+    let (_, lines) = capture_logs(|| load_settings(&data_folder));
+
+    assert_eq!(
+        count_level(&lines, "WARN"),
+        MAX_LOGGED_SETTING_PROBLEMS + 1,
+        "a flood of refused settings must not flood the log"
+    );
 }

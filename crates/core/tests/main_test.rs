@@ -132,6 +132,12 @@ fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mu
 #[test]
 fn admin_token_makes_the_core_exit_with_one_line_and_open_nothing() {
     if !is_running_with_an_admin_token() {
+        // A skipped case looks like a passed one, and the runners are the only place where the
+        // real binary meets an admin token.
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "GITHUB_ACTIONS is set but the token is not an administrator one, so the admin refusal of the real binary was not tested"
+        );
         return;
     }
     let temp = TempDataFolder::create();

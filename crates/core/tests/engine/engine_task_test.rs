@@ -1,5 +1,6 @@
 // Covers how the Engine handles messages, a panic included.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tinypane_core::engine::engine_task::{Engine, handle_messages, run_engine};
@@ -8,6 +9,7 @@ use tinypane_core::types::settings::Settings;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::tools::core_harness::lock_panicking_tests;
+use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::log_capture::capture_logs;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
@@ -116,7 +118,7 @@ fn handle_messages_keeps_waiting_while_a_sender_is_alive() {
 
 #[test]
 fn engine_answers_get_settings_with_its_settings() {
-    let mut engine = Engine::new(Settings::default());
+    let mut engine = Engine::new(Settings::default(), Arc::new(FakeTrayIcon::default()));
     let (reply, mut receiver) = oneshot::channel();
 
     engine.handle_message(EngineMessage::GetSettings { reply });
@@ -126,7 +128,7 @@ fn engine_answers_get_settings_with_its_settings() {
 
 #[test]
 fn engine_ignores_a_reply_receiver_that_is_gone() {
-    let mut engine = Engine::new(Settings::default());
+    let mut engine = Engine::new(Settings::default(), Arc::new(FakeTrayIcon::default()));
     let (reply, receiver) = oneshot::channel();
     drop(receiver);
 
@@ -142,7 +144,10 @@ fn run_engine_answers_messages_until_the_last_handle_is_dropped() {
     let (answer, ended) = runtime.block_on(async {
         let (sender, receiver) = mpsc::channel(4);
         let handle = EngineHandle::new(sender);
-        let engine_run = tokio::spawn(run_engine(Engine::new(Settings::default()), receiver));
+        let engine_run = tokio::spawn(run_engine(
+            Engine::new(Settings::default(), Arc::new(FakeTrayIcon::default())),
+            receiver,
+        ));
         let answer = handle.get_settings().await;
         drop(handle);
         let ended = tokio::time::timeout(WAIT_LIMIT, engine_run).await.is_ok();

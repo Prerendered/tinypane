@@ -9,6 +9,8 @@ use tinypane_core::platform::CorePlatform;
 use tinypane_core::platform::data_folder::{DataFolderError, DataFolderLocator};
 use tinypane_core::platform::process_rights::ProcessRights;
 
+use crate::tools::fake_tray_icon::FakeTrayIcon;
+
 /// Answers the rights check the way a test chose: admin or not, or a failing check.
 struct FakeProcessRights {
     answer: Option<bool>,
@@ -63,6 +65,7 @@ pub fn build_fake_platform(is_admin: bool) -> CorePlatform {
             answer: Some(is_admin),
         }),
         data_folder_locator: Box::new(ForbiddenLocator),
+        tray_icon: Arc::new(FakeTrayIcon::default()),
     }
 }
 
@@ -71,6 +74,7 @@ pub fn build_fake_platform_with_failing_rights() -> CorePlatform {
     CorePlatform {
         process_rights: Box::new(FakeProcessRights { answer: None }),
         data_folder_locator: Box::new(ForbiddenLocator),
+        tray_icon: Arc::new(FakeTrayIcon::default()),
     }
 }
 

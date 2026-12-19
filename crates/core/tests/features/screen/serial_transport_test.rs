@@ -318,10 +318,12 @@ fn connect_with_several_matches_and_a_busy_first_never_opens_the_second() {
     let mut fake = FakePorts::new(vec![screen_port("COM8"), screen_port("COM7")]);
     fake.open_error = Some(access_denied_error());
 
-    let error = connect_error(&fake);
+    // Captured, so the warning's callsite is never first reached with no subscriber set: that
+    // would switch it off for the test that reads it.
+    let (result, _lines) = capture_logs(|| SerialTransport::connect(&fake));
 
     assert!(matches!(
-        error,
+        result.err().unwrap(),
         ScreenTransportError::PortBusy { ref port_name } if port_name == "COM7"
     ));
     assert_eq!(fake.opened_names(), ["COM7"]);

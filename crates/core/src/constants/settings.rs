@@ -6,6 +6,9 @@ pub const SETTINGS_FILE_NAME: &str = "settings.json";
 /// Far above any real file; a huge one is not read into memory.
 pub const MAX_SETTINGS_BYTES: usize = 65_536;
 
+/// Plenty to find a typo; more would let one bad file push everything else out of the log.
+pub const MAX_LOGGED_SETTING_PROBLEMS: usize = 10;
+
 /// The setting's name in the file: minutes between two Recovery redraws, 0 for off.
 pub const RECOVERY_REDRAW_SETTING: &str = "recoveryRedrawMinutes";
 

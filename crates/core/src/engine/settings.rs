@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
-use crate::constants::settings::{MAX_SETTINGS_BYTES, SETTINGS_FILE_NAME};
+use crate::constants::settings::{
+    MAX_LOGGED_SETTING_PROBLEMS, MAX_SETTINGS_BYTES, SETTINGS_FILE_NAME,
+};
 use crate::platform::data_folder::{DataFolder, DataFolderError};
 use crate::types::engine::{EngineHandle, EngineMessage, EngineStopped};
 use crate::types::settings::Settings;
@@ -33,6 +35,9 @@ pub enum SettingsError {
 }
 
 /// Never fails: whatever is wrong with the file, the Core starts with defaults.
+///
+/// Only bad content sets the file aside. A file that could not be read may be fine, for
+/// example while an editor or a virus scanner holds it open, so it stays for the next start.
 pub fn load_settings(data_folder: &DataFolder) -> Settings {
     let bytes = match data_folder.read_file(SETTINGS_FILE_NAME, MAX_SETTINGS_BYTES) {
         Ok(Some(bytes)) => bytes,
@@ -40,19 +45,36 @@ pub fn load_settings(data_folder: &DataFolder) -> Settings {
             info!("there is no settings file; using the defaults");
             return Settings::default();
         }
-        Err(error) => return set_broken_file_aside(data_folder, &error.to_string()),
+        Err(error @ DataFolderError::TooLarge { .. }) => {
+            return set_broken_file_aside(data_folder, &error.to_string());
+        }
+        Err(error) => {
+            warn!(
+                reason = ?error,
+                "the settings file could not be read; left in place, using the defaults"
+            );
+            return Settings::default();
+        }
     };
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| parse_settings(&text).map_err(|error| error.to_string()));
     match parsed {
         Ok((settings, problems)) => {
-            for problem in problems {
-                warn!(problem = %problem, "a setting was refused");
-            }
+            log_setting_problems(&problems);
             settings
         }
         Err(reason) => set_broken_file_aside(data_folder, &reason),
+    }
+}
+
+fn log_setting_problems(problems: &[SettingProblem]) {
+    for problem in problems.iter().take(MAX_LOGGED_SETTING_PROBLEMS) {
+        warn!(problem = %problem, "a setting was refused");
+    }
+    let unlogged_count = problems.len().saturating_sub(MAX_LOGGED_SETTING_PROBLEMS);
+    if unlogged_count > 0 {
+        warn!(count = unlogged_count, "more settings were refused");
     }
 }
 

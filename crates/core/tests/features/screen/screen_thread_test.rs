@@ -12,6 +12,7 @@ use tinypane_core::constants::screen::{
     HELLO_REPLY, SCREEN_HEIGHT, SCREEN_PRODUCT_ID, SCREEN_SEARCH_FIRST_DELAY, SCREEN_VENDOR_ID,
     SCREEN_WIDTH,
 };
+use tinypane_core::features::screen::command_packet::parse_command;
 use tinypane_core::features::screen::revision_a_driver::RevisionADriver;
 use tinypane_core::features::screen::screen_connector::ScreenConnector;
 use tinypane_core::features::screen::screen_driver::ScreenDriver;
@@ -19,10 +20,12 @@ use tinypane_core::features::screen::screen_thread::{
     ScreenHandle, ScreenThread, spawn_screen_thread,
 };
 use tinypane_core::features::screen::screen_transport::{ScreenTransport, ScreenTransportError};
-use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
+use tinypane_core::features::screen::simulated_screen::{
+    SimulatedScreen, SimulatedScreenTransport,
+};
 use tinypane_core::types::frame::{Frame, Rgb565};
 use tinypane_core::types::layout::Orientation;
-use tinypane_core::types::screen::{Brightness, DarkScreenMethod, ScreenStatus};
+use tinypane_core::types::screen::{Brightness, Command, DarkScreenMethod, ScreenStatus};
 
 use crate::tools::core_harness::lock_panicking_tests;
 use crate::tools::faulty_connector::FaultyConnector;
@@ -1408,5 +1411,228 @@ fn a_darken_and_a_light_after_stop_do_not_panic_and_open_nothing() {
         assert!(handle.wait_until_idle(Duration::ZERO));
         assert_eq!(attempts.load(Ordering::SeqCst), attempts_at_stop);
         assert!(!screen.is_port_open());
+    }
+}
+
+// Darkening and stopping in one request
+
+/// A thread whose newest Frame is still being drawn: its write is blocked in the Simulated
+/// screen's hang, and the Screen has seen nothing of it.
+fn start_mid_redraw(screen: &SimulatedScreen) -> ScreenThread {
+    let thread = start_idle(screen);
+    screen.set_write_hang(true);
+    thread
+        .handle()
+        .publish_frame(solid_frame(Orientation::Portrait, 0x2222));
+    wait_until(IDLE_LIMIT, || screen.is_write_blocked());
+    thread
+}
+
+type SharedWrites = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// Records every write and passes it on to a Simulated screen.
+struct PassingTransport {
+    inner: SimulatedScreenTransport,
+    writes: SharedWrites,
+}
+
+impl ScreenTransport for PassingTransport {
+    fn write_packet(&mut self, bytes: &[u8]) -> Result<(), ScreenTransportError> {
+        self.writes.lock().unwrap().push(bytes.to_vec());
+        self.inner.write_packet(bytes)
+    }
+
+    fn read_reply(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<(), ScreenTransportError> {
+        self.inner.read_reply(buffer, timeout)
+    }
+}
+
+#[test]
+fn darken_and_stop_in_the_middle_of_a_full_redraw_ends_dark_with_the_port_closed_both_ways() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let thread = start_mid_redraw(&screen);
+
+        let darkener = thread::spawn(move || thread.darken_and_stop(method, IDLE_LIMIT));
+        screen.set_write_hang(false);
+
+        assert!(darkener.join().unwrap(), "{method:?}");
+        assert_is_dark(&screen, method);
+        assert_eq!(screen.protocol_violations(), 0, "{method:?}");
+    }
+}
+
+#[test]
+fn the_dark_command_of_darken_and_stop_is_the_last_write_with_the_backlight_off_method() {
+    let screen = SimulatedScreen::new();
+    let source = screen.clone();
+    let writes: SharedWrites = Arc::default();
+    let recorded = Arc::clone(&writes);
+    let connector = ScriptedConnector::new(move |_| {
+        Ok(Box::new(PassingTransport {
+            inner: source.connect()?,
+            writes: Arc::clone(&recorded),
+        }))
+    });
+    let thread = start_with_interval(connector, None);
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    thread
+        .handle()
+        .publish_frame(solid_frame(Orientation::Portrait, SHOWN));
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+
+    assert!(thread.darken_and_stop(DarkScreenMethod::BacklightOff, IDLE_LIMIT));
+
+    let writes = writes.lock().unwrap();
+    let last = writes.last().expect("nothing was written");
+    assert_eq!(
+        parse_command(last).map(|packet| packet.command),
+        Ok(Command::ScreenOff)
+    );
+    assert!(!screen.is_backlight_on());
+    assert!(!screen.is_port_open());
+}
+
+#[test]
+fn no_light_gets_between_the_darken_and_the_stop_in_two_hundred_rounds() {
+    for round in 0..200 {
+        let method = METHODS[round % METHODS.len()];
+        let screen = SimulatedScreen::new();
+        let thread = start_idle(&screen);
+        let handle = thread.handle().clone();
+        let is_done = Arc::new(AtomicBool::new(false));
+        let started_count = Arc::new(AtomicU32::new(0));
+        let lighters: Vec<_> = (0..4)
+            .map(|_| {
+                let handle = handle.clone();
+                let is_done = Arc::clone(&is_done);
+                let started_count = Arc::clone(&started_count);
+                thread::spawn(move || {
+                    started_count.fetch_add(1, Ordering::SeqCst);
+                    while !is_done.load(Ordering::SeqCst) {
+                        handle.light_screen();
+                        thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        wait_until(IDLE_LIMIT, || started_count.load(Ordering::SeqCst) == 4);
+
+        let has_stopped = thread.darken_and_stop(method, IDLE_LIMIT);
+
+        is_done.store(true, Ordering::SeqCst);
+        for lighter in lighters {
+            lighter.join().unwrap();
+        }
+        assert!(has_stopped, "round {round}, {method:?}");
+        assert_is_dark(&screen, method);
+    }
+}
+
+#[test]
+fn darken_and_stop_on_a_screen_that_is_dark_already_sends_and_connects_nothing() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, attempts) =
+            start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+        thread.handle().darken_screen(method);
+        assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+        assert_is_dark(&screen, method);
+        screen.reset_counters();
+
+        assert!(thread.darken_and_stop(method, IDLE_LIMIT), "{method:?}");
+
+        assert_is_dark(&screen, method);
+        assert_eq!(screen.pixel_bytes_received(), 0, "{method:?}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "{method:?}");
+        assert_eq!(screen.protocol_violations(), 0);
+    }
+}
+
+#[test]
+fn darken_and_stop_while_searching_and_while_the_port_is_busy_ends_with_the_port_closed() {
+    for method in METHODS {
+        let searching = SimulatedScreen::new();
+        searching.unplug();
+        let busy_screen = SimulatedScreen::new();
+        busy_screen.set_port_busy(true);
+
+        for screen in [searching, busy_screen] {
+            let thread = start_idle(&screen);
+
+            assert!(thread.darken_and_stop(method, IDLE_LIMIT), "{method:?}");
+
+            assert!(!screen.is_port_open(), "{method:?}");
+        }
+    }
+}
+
+#[test]
+fn a_write_that_never_returns_gives_up_after_the_limit_warns_once_and_the_port_closes_by_itself() {
+    const LIMIT: Duration = Duration::from_millis(200);
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let thread = start_mid_redraw(&screen);
+        let started = Instant::now();
+
+        let (has_stopped, lines) = capture_logs(|| thread.darken_and_stop(method, LIMIT));
+
+        assert!(!has_stopped, "{method:?}");
+        assert!(started.elapsed() >= LIMIT, "{method:?}");
+        assert!(screen.is_port_open(), "{method:?}");
+        let warnings: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("WARN"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{lines:?}");
+        assert!(warnings[0].contains("did not stop in time"), "{warnings:?}");
+        screen.set_write_hang(false);
+        wait_until(IDLE_LIMIT, || !screen.is_port_open());
+        assert_is_dark(&screen, method);
+    }
+}
+
+#[test]
+fn a_hung_write_that_ends_with_an_error_lets_darken_and_stop_finish_with_the_port_closed() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let thread = start_mid_redraw(&screen);
+        let unplugger = {
+            let screen = screen.clone();
+            thread::spawn(move || screen.unplug())
+        };
+
+        let has_stopped = thread.darken_and_stop(method, IDLE_LIMIT);
+
+        unplugger.join().unwrap();
+        assert!(has_stopped, "{method:?}");
+        assert!(!screen.is_port_open(), "{method:?}");
+    }
+}
+
+#[test]
+fn the_next_start_on_the_same_screen_lights_it_and_draws_a_full_redraw_after_either_dark_method() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, _) = start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+        assert!(thread.darken_and_stop(method, IDLE_LIMIT), "{method:?}");
+        screen.reset_counters();
+        let next = solid_frame(Orientation::Portrait, 0x4321);
+
+        let thread = start(&screen);
+        thread.handle().publish_frame(next.clone());
+        assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+
+        assert_is_lit_with(&screen, &next);
+        assert_eq!(
+            screen.pixel_bytes_received(),
+            FULL_FRAME_BYTES,
+            "{method:?}"
+        );
+        thread.stop();
     }
 }

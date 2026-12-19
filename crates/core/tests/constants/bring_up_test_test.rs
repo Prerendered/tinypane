@@ -8,16 +8,17 @@ use tinypane_core::constants::bring_up_test::{
     BRING_UP_BRIGHTNESS_PERCENT, BRING_UP_STEP_COUNT, BRING_UP_TEST_ARGUMENT, BYTES_PER_KILOBYTE,
     COMING_BACK_TEXT, CUT_OFF_BYTES, CUT_OFF_QUESTION, CUT_OFF_STEP, DARK_QUESTION, DARK_STEP,
     DIM_PERCENT, FULL_SCREEN, GOING_DARK_TEXT, GREEN_BAR_HEIGHT, INTRO_TEXT, KEYBOARD_THREAD_NAME,
-    LINE_WIDTH, LINES_BOX, LINES_QUESTION, LINES_STEP, LOOK_AGAIN_PROMPT, LOOK_TIME,
-    MANUAL_CHECKS_TEXT, MAX_BROKEN_ANSWERS_IN_A_ROW, NO_ANSWER_TEXT, PIXEL_WRITE_SIZE_FILLS,
-    PLUG_IN_PROMPT, PORT_HANG_LIMIT, PORT_HANG_REASON, PORT_THREAD_NAME, POWER_ON_QUESTION,
-    PROTOCOL_ROW_NAMES, RECONNECT_ATTEMPTS, RECONNECT_INTERVAL, RECOVERY_QUESTION, RED_QUESTION,
-    RED_STEP, REPLUG_PROMPT, REPORT_FIRST_LINE, REPORT_LAST_LINE, RUN_TITLE, SIMULATED_NOTICE,
-    SLEEP_QUESTION, SLEEP_STEP, UNPLUG_STEP, UNPLUG_WAIT_LIMIT, WRITE_SIZE_QUESTION,
-    WRITE_SIZES_STEP,
+    LINE_WIDTH, LINES_BOX, LINES_QUESTION, LINES_STEP, LINK_SPEED_NOTE, LOOK_AGAIN_PROMPT,
+    LOOK_TIME, MANUAL_CHECKS_TEXT, MAX_BROKEN_ANSWERS_IN_A_ROW, MICROSECONDS_PER_SECOND,
+    NO_ANSWER_TEXT, NO_SUSPECT_ROWS_SO_FAR, PIXEL_WRITE_SIZE_FILLS, PLUG_IN_PROMPT,
+    PORT_HANG_LIMIT, PORT_HANG_REASON, PORT_HELD_AFTER_HANG_TEXT, PORT_THREAD_NAME,
+    POWER_ON_QUESTION, PROTOCOL_ROW_NAMES, RECONNECT_ATTEMPTS, RECONNECT_INTERVAL,
+    RECOVERY_QUESTION, RED_QUESTION, RED_STEP, REPLUG_PROMPT, REPORT_FIRST_LINE, REPORT_LAST_LINE,
+    RUN_TITLE, SIMULATED_NOTICE, SLEEP_QUESTION, SLEEP_STEP, UNPLUG_STEP, UNPLUG_WAIT_LIMIT,
+    WRITE_SIZE_QUESTION, WRITE_SIZES_STEP,
 };
 use tinypane_core::constants::frame::FULL_FRAME_BYTES;
-use tinypane_core::constants::screen::SCREEN_WRITE_TIMEOUT;
+use tinypane_core::constants::screen::{HELLO_REPLY_TIMEOUT, SCREEN_WRITE_TIMEOUT};
 use tinypane_core::types::bring_up_test::{BringUpQuestion, BringUpStep, ChoiceOutcome};
 use tinypane_core::types::frame::DirtyRect;
 
@@ -65,6 +66,9 @@ fn all_texts() -> Vec<&'static str> {
         PORT_HANG_REASON,
         REPORT_FIRST_LINE,
         REPORT_LAST_LINE,
+        PORT_HELD_AFTER_HANG_TEXT,
+        LINK_SPEED_NOTE,
+        NO_SUSPECT_ROWS_SO_FAR,
     ];
     for step in STEPS {
         texts.extend([step.title, step.intro, step.enter_hint]);
@@ -256,6 +260,7 @@ fn the_answer_limit_is_counted_in_slices_of_one_second() {
 fn the_port_hang_limit_is_well_above_the_write_timeout() {
     assert_eq!(PORT_HANG_LIMIT, Duration::from_secs(5));
     assert!(PORT_HANG_LIMIT > SCREEN_WRITE_TIMEOUT * 2);
+    assert!(PORT_HANG_LIMIT > HELLO_REPLY_TIMEOUT * 2);
 }
 
 #[test]
@@ -352,4 +357,41 @@ fn the_constants_file_never_names_the_serial_port_crate() {
     let source = include_str!("../../src/constants/bring_up_test.rs");
 
     assert!(!source.contains("serialport"));
+}
+
+#[test]
+fn the_intro_tells_that_keys_pressed_before_a_question_are_thrown_away() {
+    assert!(
+        INTRO_TEXT.lines().any(|line| line
+            == "- Answer only when this window asks. Keys pressed earlier are thrown away."),
+        "{INTRO_TEXT}"
+    );
+}
+
+#[test]
+fn the_text_after_a_hung_call_has_three_lines_that_say_what_to_do() {
+    let lines: Vec<&str> = PORT_HELD_AFTER_HANG_TEXT.lines().collect();
+
+    assert_eq!(
+        lines,
+        [
+            "An earlier call to the port did not end, so this test may hold it itself.",
+            "Unplug the Screen, wait 3 seconds, plug it in again and press Enter.",
+            "If it stays like this, stop with q and run this command again.",
+        ]
+    );
+}
+
+#[test]
+fn the_link_speed_is_counted_in_microseconds_and_labelled_with_what_it_measures() {
+    assert_eq!(MICROSECONDS_PER_SECOND, 1_000_000_u128);
+    assert_eq!(LINK_SPEED_NOTE, "until the port took the last write");
+}
+
+#[test]
+fn the_no_suspect_rows_so_far_text_says_a_step_was_not_answered() {
+    assert_eq!(
+        NO_SUSPECT_ROWS_SO_FAR,
+        "none so far, but not every step was answered"
+    );
 }

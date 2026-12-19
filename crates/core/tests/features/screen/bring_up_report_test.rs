@@ -119,7 +119,7 @@ fn an_error_without_a_source_is_one_line_of_its_text() {
 
 #[test]
 fn the_report_starts_and_ends_with_its_marker_lines() {
-    let report = format_report(&[finding("Port", "COM9")], &BTreeSet::new());
+    let report = format_report(&[finding("Port", "COM9")], &BTreeSet::new(), true);
 
     let lines: Vec<&str> = report.lines().collect();
     assert_eq!(lines.first(), Some(&REPORT_FIRST_LINE));
@@ -128,7 +128,7 @@ fn the_report_starts_and_ends_with_its_marker_lines() {
 
 #[test]
 fn the_report_names_the_program_and_its_version() {
-    let report = format_report(&[], &BTreeSet::new());
+    let report = format_report(&[], &BTreeSet::new(), true);
 
     let expected = format!("TinyPane {} Bring-up test", env!("CARGO_PKG_VERSION"));
     assert!(report.lines().any(|line| line == expected), "{report}");
@@ -142,7 +142,7 @@ fn the_report_has_one_label_and_value_line_per_finding_in_order() {
         finding("Link speed", "219 KB/s (307200 bytes in 1.40 s)"),
     ];
 
-    let report = format_report(&findings, &BTreeSet::new());
+    let report = format_report(&findings, &BTreeSet::new(), true);
 
     let lines: Vec<&str> = report.lines().collect();
     let positions: Vec<usize> = ["Port: COM9", "Red picture: All red"]
@@ -157,7 +157,7 @@ fn the_report_has_one_label_and_value_line_per_finding_in_order() {
 fn the_report_ends_with_the_suspect_rows_before_the_last_marker() {
     let rows = BTreeSet::from([10, 11]);
 
-    let report = format_report(&[finding("Port", "COM9")], &rows);
+    let report = format_report(&[finding("Port", "COM9")], &rows, true);
 
     let lines: Vec<&str> = report.lines().collect();
     assert_eq!(
@@ -168,11 +168,39 @@ fn the_report_ends_with_the_suspect_rows_before_the_last_marker() {
 
 #[test]
 fn a_report_without_suspect_rows_says_none() {
-    let report = format_report(&[], &BTreeSet::new());
+    let report = format_report(&[], &BTreeSet::new(), true);
 
     assert!(
         report
             .lines()
             .any(|line| line == "Protocol rows to suspect: none")
     );
+}
+
+#[test]
+fn a_report_without_suspect_rows_and_with_a_step_unanswered_says_none_so_far() {
+    let report = format_report(&[], &BTreeSet::new(), false);
+
+    assert!(report.lines().any(
+        |line| line == "Protocol rows to suspect: none so far, but not every step was answered"
+    ));
+    assert!(
+        !report
+            .lines()
+            .any(|line| line == "Protocol rows to suspect: none")
+    );
+}
+
+#[test]
+fn suspect_rows_are_listed_the_same_when_a_step_was_not_answered() {
+    let rows = BTreeSet::from([10]);
+
+    let report = format_report(&[], &rows, false);
+
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "Protocol rows to suspect: 10 (end corner)")
+    );
+    assert!(!report.contains("none"));
 }

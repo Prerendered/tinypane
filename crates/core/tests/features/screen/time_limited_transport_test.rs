@@ -419,3 +419,50 @@ fn the_simulated_port_is_closed_when_the_wrapper_is_dropped_50_times_in_a_row() 
         assert!(!screen.is_port_open(), "round {round}");
     }
 }
+
+#[test]
+fn a_new_transport_has_no_hung_call() {
+    let (inner, _, _) = ScriptedTransport::new();
+    let transport = wrap(inner, HANG_LIMIT);
+
+    assert!(!transport.has_hung_call());
+}
+
+#[test]
+fn a_call_that_ends_with_an_inner_error_is_no_hung_call() {
+    let (mut inner, _, _) = ScriptedTransport::new();
+    inner.read_results.push_back(Err(timed_out()));
+    inner.write_results.push_back(Err(disconnected()));
+    let mut transport = wrap(inner, HANG_LIMIT);
+
+    let _ = transport.read_reply(&mut [0; 6], REPLY_TIMEOUT);
+    assert!(!transport.has_hung_call());
+    let _ = transport.write_packet(&[1]);
+    assert!(!transport.has_hung_call());
+}
+
+#[test]
+fn a_write_that_blocks_forever_is_a_hung_call() {
+    let gate = Gate::new();
+    let mut transport = wrap(
+        HangingTransport {
+            gate: gate.clone(),
+            is_write_hanging: true,
+        },
+        HANG_LIMIT,
+    );
+
+    let _ = transport.write_packet(&[1]);
+
+    assert!(transport.has_hung_call());
+    gate.release();
+}
+
+#[test]
+fn a_thread_that_is_gone_counts_as_a_hung_call() {
+    let mut transport = wrap(PanickingTransport, HANG_LIMIT);
+
+    let _ = transport.write_packet(&[1]);
+
+    assert!(transport.has_hung_call());
+}

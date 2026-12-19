@@ -10,10 +10,11 @@ use std::time::Duration;
 use tinypane_core::constants::bring_up_test::{
     ANSWER_HINT, BLUE, BLUE_SQUARE_QUESTION, BLUE_SQUARE_STEP, BRIGHTNESS_STEP, COMING_BACK_TEXT,
     CUT_OFF_BYTES, CUT_OFF_QUESTION, CUT_OFF_STEP, DARK_QUESTION, DARK_STEP, GOING_DARK_TEXT,
-    GREEN, LINES_QUESTION, LINES_STEP, LOOK_AGAIN_PROMPT, LOOK_TIME, NO_HELLO_REPLY_VALUE,
-    PIXEL_WRITE_SIZE_FILLS, RECONNECT_ATTEMPTS, RECONNECT_INTERVAL, RECOVERY_QUESTION, RED,
-    RED_QUESTION, RED_STEP, REOPEN_TEXT, REPLUG_PROMPT, REPORT_FIRST_LINE, REPORT_LAST_LINE,
-    SKIPPED_VALUE, SLEEP_STEP, UNPLUG_STEP, WRITE_SIZE_QUESTION, WRITE_SIZES_STEP,
+    GREEN, LINES_QUESTION, LINES_STEP, LINK_SPEED_NOTE, LOOK_AGAIN_PROMPT, LOOK_TIME,
+    NO_HELLO_REPLY_VALUE, PIXEL_WRITE_SIZE_FILLS, PORT_HANG_REASON, PORT_HELD_AFTER_HANG_TEXT,
+    RECONNECT_ATTEMPTS, RECONNECT_INTERVAL, RECOVERY_QUESTION, RED, RED_QUESTION, RED_STEP,
+    REOPEN_TEXT, REPLUG_PROMPT, REPORT_FIRST_LINE, REPORT_LAST_LINE, SKIPPED_VALUE, SLEEP_STEP,
+    UNPLUG_STEP, WRITE_SIZE_QUESTION, WRITE_SIZES_STEP,
 };
 use tinypane_core::constants::frame::FULL_FRAME_BYTES;
 use tinypane_core::constants::screen::{COMMAND_PACKET_BYTES, SCREEN_HEIGHT, SCREEN_WIDTH};
@@ -43,6 +44,9 @@ const STEP_TITLES: [&str; 9] = [
 ];
 const UNPLUG_DELAY: Duration = Duration::from_millis(50);
 const SECOND_PORT_NAME: &str = "SIM2";
+const NONE_SO_FAR_LINE: &str =
+    "Protocol rows to suspect: none so far, but not every step was answered";
+const NONE_LINE: &str = "Protocol rows to suspect: none";
 const BYTES_PER_PIXEL: usize = 2;
 
 type Reply = Option<Option<String>>;
@@ -416,7 +420,7 @@ fn a_good_run_reports_what_each_step_found() {
         expect_report_value(&report, CUT_OFF_STEP.title),
         SKIPPED_VALUE
     );
-    assert!(expect_report_value(&report, UNPLUG_STEP.title).starts_with("noticed after "));
+    assert!(expect_report_value(&report, UNPLUG_STEP.title).starts_with("the write failed after "));
     assert_eq!(expect_report_value(&report, "Power-on"), "It was dark");
     assert_eq!(
         expect_report_value(&report, "Port after replug"),
@@ -426,11 +430,9 @@ fn a_good_run_reports_what_each_step_found() {
         expect_report_value(&report, "Full picture after replug"),
         "Yes, all of it"
     );
-    assert!(
-        report
-            .iter()
-            .any(|line| line == "Protocol rows to suspect: none")
-    );
+    assert!(report.iter().any(
+        |line| line == "Protocol rows to suspect: none so far, but not every step was answered"
+    ));
 }
 
 #[test]
@@ -708,6 +710,17 @@ fn the_port_the_hello_reply_the_write_size_and_the_link_speed_are_told_and_repor
     assert!(find_report_value(&report, "Pixel write size").as_deref() == Some("4096 bytes"));
     let speed = expect_report_value(&report, "Link speed");
     assert!(speed.contains(" KB/s (307200 bytes in "), "{speed}");
+    let note_end = format!(", {LINK_SPEED_NOTE})");
+    assert!(speed.ends_with(&note_end), "{speed}");
+    let speed_lines: Vec<&str> = transcript
+        .lines()
+        .filter(|line| line.contains(" KB/s (307200 bytes in "))
+        .collect();
+    assert!(speed_lines.len() >= 2, "told and reported: {speed_lines:?}");
+    assert!(
+        speed_lines.iter().all(|line| line.ends_with(&note_end)),
+        "{speed_lines:?}"
+    );
 }
 
 #[test]
@@ -1204,6 +1217,7 @@ fn a_connection_lost_in_step_two_is_a_finding_with_the_reason_and_leads_to_the_r
     let value = expect_report_value(&report, "Blue square");
     assert!(value.starts_with("connection lost: "), "{value}");
     assert!(value.len() > "connection lost: ".len());
+    assert!(report.iter().any(|line| line == NONE_SO_FAR_LINE));
     assert_eq!(replug_asked.get(), 1);
 }
 
@@ -1725,4 +1739,249 @@ fn the_question_is_asked_with_every_choice_numbered() {
         );
     }
     assert!(transcript.contains(ANSWER_HINT));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The report says "none" only when every step was answered
+
+/// Every step is answered; step 8 recovers the way the cut-off test does.
+fn run_all_nine_steps(is_port_lost_in_sleep: bool) -> Vec<String> {
+    let harness = Harness::new();
+    let is_in_cut_off_step = Rc::new(Cell::new(false));
+    let recoveries_in_step = Rc::new(Cell::new(0));
+    let mut talk = {
+        let screen = harness.clone();
+        let is_in_cut_off_step = Rc::clone(&is_in_cut_off_step);
+        let recoveries_in_step = Rc::clone(&recoveries_in_step);
+        conversation(&harness, move |title, prompt| {
+            if is_port_lost_in_sleep && is_step_prompt(prompt) && title == SLEEP_STEP.title {
+                screen.replug(SECOND_PORT_NAME);
+                return reply("");
+            }
+            if is_step_prompt(prompt) {
+                is_in_cut_off_step.set(title == CUT_OFF_STEP.title);
+                if title == CUT_OFF_STEP.title {
+                    return reply("");
+                }
+            }
+            if is_in_cut_off_step.get() && prompt.contains(RECOVERY_QUESTION.text) {
+                recoveries_in_step.set(recoveries_in_step.get() + 1);
+                return reply(if recoveries_in_step.get() == 1 {
+                    "2"
+                } else {
+                    "1"
+                });
+            }
+            if prompt.contains(REPLUG_PROMPT.lines().next().unwrap()) {
+                screen.replug("SIM1");
+                return reply("");
+            }
+            None
+        })
+    };
+
+    let report = run_and_report(&harness, &mut talk);
+
+    assert_eq!(recoveries_in_step.get(), 2);
+    report
+}
+
+#[test]
+fn a_run_that_answers_all_nine_steps_ends_with_exactly_none() {
+    let report = run_all_nine_steps(false);
+
+    assert!(report.iter().any(|line| line == NONE_LINE), "{report:?}");
+    assert!(!report.iter().any(|line| line == NONE_SO_FAR_LINE));
+}
+
+#[test]
+fn a_port_lost_in_the_sleep_is_no_reason_to_leave_the_none_out() {
+    let report = run_all_nine_steps(true);
+
+    assert!(expect_report_value(&report, "Port after sleep").starts_with("lost: "));
+    assert!(report.iter().any(|line| line == NONE_LINE), "{report:?}");
+}
+
+#[test]
+fn a_run_stopped_with_q_says_none_so_far() {
+    let harness = Harness::new();
+    let mut talk = conversation(&harness, |_, prompt| {
+        is_step_prompt(prompt).then(|| reply("q")).flatten()
+    });
+
+    let report = run_and_report(&harness, &mut talk);
+
+    assert!(
+        report.iter().any(|line| line == NONE_SO_FAR_LINE),
+        "{report:?}"
+    );
+    assert!(!report.iter().any(|line| line == NONE_LINE));
+}
+
+#[test]
+fn a_run_that_skips_every_step_says_none_so_far() {
+    let harness = Harness::new();
+    let mut talk = conversation(&harness, |_, prompt| {
+        is_step_prompt(prompt).then(|| reply("s")).flatten()
+    });
+
+    let report = run_and_report(&harness, &mut talk);
+
+    assert!(
+        report.iter().any(|line| line == NONE_SO_FAR_LINE),
+        "{report:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A port that is still held after a hung call
+
+/// Blocks until released, at most 30 s.
+#[derive(Clone)]
+struct Latch(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Latch {
+    fn new() -> Latch {
+        Latch(Arc::new((Mutex::new(false), std::sync::Condvar::new())))
+    }
+
+    fn release(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
+
+    fn block(&self) {
+        let guard = self.0.0.lock().unwrap();
+        let _ = self
+            .0
+            .1
+            .wait_timeout_while(guard, Duration::from_secs(30), |is_released| !*is_released)
+            .unwrap();
+    }
+}
+
+/// Blocks its next write once armed, while the Simulated screen's connection stays open.
+struct BlockingWrite {
+    inner: Box<dyn ScreenTransport>,
+    is_armed: Arc<std::sync::atomic::AtomicBool>,
+    latch: Latch,
+}
+
+impl ScreenTransport for BlockingWrite {
+    fn write_packet(&mut self, bytes: &[u8]) -> Result<(), ScreenTransportError> {
+        if self
+            .is_armed
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.latch.block();
+        }
+        self.inner.write_packet(bytes)
+    }
+
+    fn read_reply(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<(), ScreenTransportError> {
+        self.inner.read_reply(buffer, timeout)
+    }
+}
+
+fn wait_until_port_is_closed(screen: &SimulatedScreen) {
+    let limit = std::time::Instant::now() + Duration::from_secs(10);
+    while screen.is_port_open() {
+        assert!(std::time::Instant::now() < limit, "the port stayed open");
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn after_a_hung_write_a_port_that_stays_busy_gets_the_text_that_says_this_test_may_hold_it() {
+    let harness = Harness::new();
+    let latch = Latch::new();
+    let is_armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut connect = {
+        let harness = harness.clone();
+        let latch = latch.clone();
+        let is_armed = Arc::clone(&is_armed);
+        move || -> Result<ConnectedScreen, ScreenTransportError> {
+            let connected = harness.connect()?;
+            Ok(ConnectedScreen {
+                port_name: connected.port_name,
+                transport: Box::new(BlockingWrite {
+                    inner: connected.transport,
+                    is_armed: Arc::clone(&is_armed),
+                    latch: latch.clone(),
+                }),
+            })
+        }
+    };
+    let look_again_asked = Rc::new(Cell::new(0));
+    let mut talk = {
+        let screen = harness.clone();
+        let latch = latch.clone();
+        let is_armed = Arc::clone(&is_armed);
+        let look_again_asked = Rc::clone(&look_again_asked);
+        conversation_for_steps(&harness, &[RED_STEP.title], move |title, prompt| {
+            if is_step_prompt(prompt) && title == BLUE_SQUARE_STEP.title {
+                is_armed.store(true, std::sync::atomic::Ordering::SeqCst);
+                return reply("");
+            }
+            if prompt.contains(REPLUG_PROMPT.lines().next().unwrap()) {
+                return reply("");
+            }
+            if prompt.contains(LOOK_AGAIN_PROMPT) {
+                look_again_asked.set(look_again_asked.get() + 1);
+                latch.release();
+                wait_until_port_is_closed(&screen.screen);
+                return reply("");
+            }
+            (is_step_prompt(prompt) && title == DARK_STEP.title).then(|| Some("q".to_owned()))
+        })
+    };
+
+    run_logged(&mut connect, &mut talk).unwrap();
+
+    let report = extract_report(talk.transcript());
+    let value = expect_report_value(&report, "Blue square");
+    assert!(value.starts_with("connection lost: "), "{value}");
+    assert!(value.ends_with(PORT_HANG_REASON), "{value}");
+    let transcript = talk.transcript();
+    let first_line = PORT_HELD_AFTER_HANG_TEXT.lines().next().unwrap();
+    assert_eq!(transcript.matches(first_line).count(), 1, "{transcript}");
+    let held_at = transcript.find(PORT_HELD_AFTER_HANG_TEXT).unwrap();
+    let could_not_at = transcript
+        .find("Could not connect to the Screen: ")
+        .unwrap();
+    let look_again_at = transcript.rfind(LOOK_AGAIN_PROMPT).unwrap();
+    assert!(could_not_at < held_at && held_at < look_again_at);
+    assert_eq!(look_again_asked.get(), 1);
+    assert!(transcript.contains(DARK_STEP.intro.lines().next().unwrap()));
+}
+
+#[test]
+fn a_busy_port_after_an_ordinary_broken_answer_gets_no_such_text() {
+    let harness = Harness::new();
+    let mut talk = {
+        let screen = harness.clone();
+        conversation_for_steps(&harness, &[RED_STEP.title], move |_, prompt| {
+            if prompt.contains(RED_QUESTION.text) {
+                return reply(&pick(&RED_QUESTION, "Nothing changed, or it is dark"));
+            }
+            if prompt.contains(REPLUG_PROMPT.lines().next().unwrap()) {
+                screen.replug("SIM1");
+                screen.screen.set_port_busy(true);
+                return reply("");
+            }
+            prompt
+                .contains(LOOK_AGAIN_PROMPT)
+                .then(|| Some("q".to_owned()))
+        })
+    };
+
+    harness.run(&mut talk).unwrap();
+
+    let transcript = talk.transcript();
+    assert!(transcript.contains(LOOK_AGAIN_PROMPT));
+    assert!(!transcript.contains(PORT_HELD_AFTER_HANG_TEXT.lines().next().unwrap()));
 }

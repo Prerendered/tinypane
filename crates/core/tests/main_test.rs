@@ -339,6 +339,14 @@ fn normal_token_bring_up_test_on_the_simulated_screen_prints_its_report_and_crea
         stdout.lines().any(|line| line == REPORT_LAST_LINE),
         "{stdout:?}"
     );
+    assert!(
+        stdout.lines().any(|line| line == "Red picture: All red"),
+        "{stdout:?}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "Stopped at: Blue square"),
+        "{stdout:?}"
+    );
     assert_eq!(output.stderr, b"");
     assert!(!data_folder_path.exists());
 }

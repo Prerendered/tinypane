@@ -144,25 +144,35 @@ fn stop_returns_closes_the_port_and_leaves_a_clone_harmless() {
     assert!(handle.wait_until_idle(Duration::ZERO));
 }
 
+/// How often a stop that came too late (the stalled test thread let the whole redraw finish) is
+/// tried again.
+const STOP_ATTEMPTS: usize = 5;
+
 #[test]
 fn stop_in_the_middle_of_a_throttled_full_redraw_leaves_no_picture_half_sent() {
-    let screen = SimulatedScreen::new();
-    let thread = start_idle(&screen);
-    screen.set_link_throttled(true);
-    thread
-        .handle()
-        .publish_frame(solid_frame(Orientation::Portrait, 0x2222));
-    wait_until(SLOW_IDLE_LIMIT, || screen.pixel_bytes_received() > 0);
+    for _ in 0..STOP_ATTEMPTS {
+        let screen = SimulatedScreen::new();
+        let thread = start_idle(&screen);
+        screen.set_link_throttled(true);
+        thread
+            .handle()
+            .publish_frame(solid_frame(Orientation::Portrait, 0x2222));
+        wait_until(SLOW_IDLE_LIMIT, || screen.pixel_bytes_received() > 0);
 
-    thread.stop();
+        thread.stop();
 
-    assert!(screen.pixel_bytes_received() < FULL_FRAME_BYTES);
-    assert!(!screen.is_port_open());
-    assert_eq!(screen.protocol_violations(), 0);
-    screen.set_link_throttled(false);
-    let mut transport = screen.open_transport().unwrap();
-    RevisionADriver.turn_screen_off(&mut *transport).unwrap();
-    assert!(!screen.is_backlight_on());
+        assert!(!screen.is_port_open());
+        assert_eq!(screen.protocol_violations(), 0);
+        screen.set_link_throttled(false);
+        let mut transport = screen.open_transport().unwrap();
+        RevisionADriver.turn_screen_off(&mut *transport).unwrap();
+        assert!(!screen.is_backlight_on());
+        // Only a stop that really came in the middle proves anything about the picture.
+        if screen.pixel_bytes_received() < FULL_FRAME_BYTES {
+            return;
+        }
+    }
+    panic!("stop never came in the middle of the redraw in {STOP_ATTEMPTS} attempts");
 }
 
 #[test]
@@ -313,6 +323,87 @@ fn a_panic_in_one_pass_is_survived() {
     thread
         .handle()
         .publish_frame(solid_frame(Orientation::Portrait, 0x2222));
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    thread.stop();
+}
+
+#[test]
+fn many_publishers_at_once_end_with_the_last_frame_published_after_they_finished() {
+    let screen = SimulatedScreen::new();
+    let thread = start_idle(&screen);
+    let publishers: Vec<_> = (0..4u16)
+        .map(|index| {
+            let handle = thread.handle().clone();
+            thread::spawn(move || {
+                for step in 0..50u16 {
+                    handle.publish_frame(solid_frame(Orientation::Portrait, index * 1000 + step));
+                }
+            })
+        })
+        .collect();
+    for publisher in publishers {
+        publisher.join().unwrap();
+    }
+    let last = solid_frame(Orientation::Portrait, 0x7FFF);
+
+    thread.handle().publish_frame(last.clone());
+
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    assert!(screen.picture() == build_native_frame(&last));
+    assert_eq!(screen.protocol_violations(), 0);
+    thread.stop();
+}
+
+#[test]
+fn a_publish_racing_with_stop_neither_panics_nor_leaves_the_port_open() {
+    for round in 0..20u16 {
+        let screen = SimulatedScreen::new();
+        let thread = start_idle(&screen);
+        let handle = thread.handle().clone();
+        let is_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let publisher = {
+            let is_done = std::sync::Arc::clone(&is_done);
+            thread::spawn(move || {
+                let mut step = 0u16;
+                while !is_done.load(std::sync::atomic::Ordering::SeqCst) {
+                    handle.publish_frame(solid_frame(Orientation::Portrait, round * 100 + step));
+                    step = (step + 1) % 100;
+                }
+            })
+        };
+
+        thread.stop();
+
+        is_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        publisher.join().unwrap();
+        assert!(!screen.is_port_open());
+        assert_eq!(screen.protocol_violations(), 0);
+    }
+}
+
+#[test]
+fn stop_straight_after_spawn_closes_the_port_whatever_the_connect_had_reached() {
+    for _ in 0..50 {
+        let screen = SimulatedScreen::new();
+        let thread = start(&screen);
+
+        thread.stop();
+
+        assert!(!screen.is_port_open());
+        assert_eq!(screen.protocol_violations(), 0);
+    }
+}
+
+#[test]
+fn a_panic_during_connect_is_survived() {
+    let _guard = lock_panicking_tests();
+    let thread =
+        spawn_screen_thread(Box::new(FaultyConnector::new(2)), Brightness::DEFAULT).unwrap();
+
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    thread
+        .handle()
+        .publish_frame(solid_frame(Orientation::Portrait, 0x1111));
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
     thread.stop();
 }

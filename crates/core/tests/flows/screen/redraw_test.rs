@@ -149,6 +149,31 @@ fn the_engine_does_not_wait_for_a_write() {
 }
 
 #[test]
+fn an_unplug_in_the_middle_of_a_full_redraw_followed_by_shut_down_ends_the_core() {
+    let harness = start_idle_core();
+    let screen = harness.simulated_screen().clone();
+    screen.set_link_throttled(true);
+    harness.screen().publish_frame(solid_frame(0x3333));
+    let deadline = Instant::now() + SLOW_IDLE_LIMIT;
+    while screen.pixel_bytes_received() == 0 {
+        assert!(Instant::now() < deadline, "no pixel arrived");
+        std::thread::yield_now();
+    }
+    screen.unplug();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(harness.shut_down());
+    });
+
+    let result = receiver
+        .recv_timeout(IDLE_LIMIT)
+        .expect("shut_down did not return");
+
+    assert!(result.is_ok());
+    assert!(!screen.is_port_open());
+}
+
+#[test]
 fn only_the_screen_thread_holds_a_transport_while_the_core_runs() {
     let harness = start_idle_core();
     let screen = harness.simulated_screen().clone();

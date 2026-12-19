@@ -13,6 +13,7 @@ fn build_options(path: std::path::PathBuf) -> StartOptions {
     StartOptions {
         subcommand: Subcommand::RunCore,
         data_folder_path: Some(path),
+        is_screen_simulated: true,
     }
 }
 

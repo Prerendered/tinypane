@@ -100,8 +100,9 @@ pub const RECONNECT_ATTEMPTS: u32 = 20;
 /// Time enough to find the cable; after that the step ends without an unplug.
 pub const UNPLUG_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-/// Well above the 2 s write timeout: a write that takes longer ignores it.
-pub const UNPLUG_HANG_LIMIT: Duration = Duration::from_secs(5);
+/// For every call to the port, reads included. Well above the 2 s write timeout and any read
+/// timeout in use (HELLO, 500 ms): a call that takes longer ignores its own timeout.
+pub const PORT_HANG_LIMIT: Duration = Duration::from_secs(5);
 
 /// The straight lines are the fourth picture, and only they tell a wrong end corner from a dead
 /// Screen.
@@ -166,7 +167,7 @@ pub const BRIGHTNESS_STEP: BringUpStep = BringUpStep {
 
 /// What the Screen and its port do while the PC sleeps.
 pub const SLEEP_STEP: BringUpStep = BringUpStep {
-    title: "PC sleep (you may skip this one)",
+    title: "PC sleep",
     intro: "Put the PC to sleep (Start, Power, Sleep). Look at the Screen for 10 seconds.\n\
             Then wake the PC and come back to this window. The Screen then turns blue.",
     enter_hint: SLEEP_ENTER_HINT,
@@ -478,7 +479,10 @@ Plan about 15 minutes. It installs nothing and changes nothing on your PC.
 
 - Stand the Screen upright: tall, not wide.
 - Look at the Screen, not at this window, after you press Enter.
-- If a picture stays broken, unplug the Screen and plug it in again.";
+- If a picture stays broken, unplug the Screen and plug it in again.
+- The report appears only in this window, at the end. Nothing is saved.
+- After 15 minutes without an answer the test ends and shows the report.
+- Answer only when this window asks. Keys pressed earlier are thrown away.";
 
 /// Asked when the Screen may no longer follow commands: a power-cycle brings it back.
 pub const REPLUG_PROMPT: &str = "\
@@ -498,3 +502,147 @@ B. Start the TURMO app and run this command again. It must stop with one line
    that names the port, and the TURMO app must keep running.
 C. Close the TURMO app, unplug the Screen and run this command again. It must
    stop with one line that says no Screen was found.";
+
+/// The number of steps; the step prompt says "n of" this.
+pub const BRING_UP_STEP_COUNT: usize = 9;
+
+/// Longer than any step needs, so it only ends a run nobody is at.
+pub const ANSWER_WAIT_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// The limit is counted in slices, so hours of PC sleep use up one slice and not the limit.
+pub const ANSWER_WAIT_SLICE: Duration = Duration::from_secs(1);
+
+/// Shown in panic log lines.
+pub const KEYBOARD_THREAD_NAME: &str = "bring-up keyboard";
+
+/// Shown in panic log lines.
+pub const PORT_THREAD_NAME: &str = "bring-up port";
+
+/// Like the 220 KB/s of the protocol table.
+pub const BYTES_PER_KILOBYTE: u64 = 1000;
+
+/// The time is counted in microseconds, the speed per second.
+pub const MICROSECONDS_PER_SECOND: u128 = 1_000_000;
+
+/// Keeps a zero time from dividing by zero.
+pub const SHORTEST_MEASURED_TIME: Duration = Duration::from_micros(1);
+
+/// Typed instead of Enter to skip a step.
+pub const SKIP_KEY: &str = "s";
+
+/// Typed at any prompt to end the run with its report.
+pub const STOP_KEY: &str = "q";
+
+/// Typed at a question to draw the picture again.
+pub const REPEAT_KEY: &str = "r";
+
+/// The first line of every run.
+pub const RUN_TITLE: &str = "TinyPane Bring-up test";
+
+/// Told first on the Simulated screen, so nobody mistakes the answers for real ones.
+pub const SIMULATED_NOTICE: &str =
+    "This is the Simulated screen. The answers say nothing about a real one.";
+
+/// Under every question that cannot draw again.
+pub const ANSWER_HINT: &str = "Type the number and press Enter";
+
+/// Under the questions of steps that can draw again.
+pub const ANSWER_OR_REPEAT_HINT: &str = "Type the number and press Enter (r = show it again)";
+
+/// Asked when the Screen could not be found after a replug.
+pub const LOOK_AGAIN_PROMPT: &str = "Press Enter to look again (q = stop and show the report)";
+
+/// Told when the port is busy after a hung call, so nobody looks for another program.
+pub const PORT_HELD_AFTER_HANG_TEXT: &str = "\
+An earlier call to the port did not end, so this test may hold it itself.
+Unplug the Screen, wait 3 seconds, plug it in again and press Enter.
+If it stays like this, stop with q and run this command again.";
+
+/// Told before the backlight goes off.
+pub const GOING_DARK_TEXT: &str = "Now the Screen goes dark.";
+
+/// Told before the backlight goes on.
+pub const COMING_BACK_TEXT: &str = "Now the picture comes back.";
+
+/// Told before the brightest level.
+pub const BRIGHT_TEXT: &str = "Now bright.";
+
+/// Told before the dim level.
+pub const DIM_TEXT: &str = "Now dim.";
+
+/// Told before the port is opened again without a replug.
+pub const REOPEN_TEXT: &str = "\
+Now TinyPane opens the port again and turns the whole Screen green,
+without unplugging.";
+
+/// Told before the fill that follows the replug of the last step.
+pub const RED_AFTER_REPLUG_TEXT: &str = "Now the whole Screen turns red.";
+
+/// Told when nobody answered; names the minutes of `ANSWER_WAIT_LIMIT`.
+pub const NO_ANSWER_TEXT: &str = "No answer for 15 minutes, so the test ends here.";
+
+/// What a hung call reports, so the reason reads the same in every step.
+pub const PORT_HANG_REASON: &str = "the call did not end in time";
+
+/// The line above the text the user pastes back.
+pub const REPORT_FIRST_LINE: &str = "===== REPORT - copy from here =====";
+
+/// The line below the text the user pastes back.
+pub const REPORT_LAST_LINE: &str = "===== to here =====";
+
+/// The value of a step that was skipped.
+pub const SKIPPED_VALUE: &str = "skipped";
+
+/// The value of a port that survived the PC's sleep.
+pub const PORT_STILL_OPEN_VALUE: &str = "still open";
+
+/// Some Screens never answer HELLO, and the run goes on without.
+pub const NO_HELLO_REPLY_VALUE: &str = "none (some Screens never answer)";
+
+/// The value of the suspect rows when no answer pointed to one.
+pub const NO_SUSPECT_ROWS: &str = "none";
+
+/// The same for a run in which a step was skipped, cut short or never reached.
+pub const NO_SUSPECT_ROWS_SO_FAR: &str = "none so far, but not every step was answered";
+
+/// Label of the port in the report.
+pub const PORT_LABEL: &str = "Port";
+
+/// Label of the first HELLO reply.
+pub const HELLO_REPLY_LABEL: &str = "HELLO reply";
+
+/// Label of a HELLO reply that differs from the first one.
+pub const LATER_HELLO_REPLY_LABEL: &str = "HELLO reply on a later connect";
+
+/// Label of the size of the pixel writes the steps use.
+pub const PIXEL_WRITE_SIZE_LABEL: &str = "Pixel write size";
+
+/// Label of the speed measured in the first step.
+pub const LINK_SPEED_LABEL: &str = "Link speed";
+
+/// Stands behind the link speed: bytes the driver still holds at that moment are not counted.
+pub const LINK_SPEED_NOTE: &str = "until the port took the last write";
+
+/// Label of the step a run that ended early was in.
+pub const STOPPED_LABEL: &str = "Stopped at";
+
+/// Label of what the open port did over the PC's sleep.
+pub const PORT_AFTER_SLEEP_LABEL: &str = "Port after sleep";
+
+/// Label of the answer to the fill after the PC's sleep.
+pub const PICTURE_AFTER_SLEEP_LABEL: &str = "Full picture after sleep";
+
+/// Label of the answer to the fill after opening the port again.
+pub const PICTURE_WITHOUT_UNPLUGGING_LABEL: &str = "Full picture without unplugging";
+
+/// Label of the answer to the fill after a replug that followed a cut-off picture.
+pub const PICTURE_AFTER_UNPLUGGING_LABEL: &str = "Full picture after unplugging";
+
+/// Label of what the Screen showed by itself after the last replug.
+pub const POWER_ON_LABEL: &str = "Power-on";
+
+/// Label of the port after the last replug.
+pub const PORT_AFTER_REPLUG_LABEL: &str = "Port after replug";
+
+/// Label of the answer to the fill after the last replug.
+pub const PICTURE_AFTER_REPLUG_LABEL: &str = "Full picture after replug";

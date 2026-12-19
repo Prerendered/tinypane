@@ -18,3 +18,4 @@ mod simulated_screen_control_test;
 mod simulated_screen_test;
 mod start_frame_test;
 mod tile_differ_test;
+mod time_limited_transport_test;

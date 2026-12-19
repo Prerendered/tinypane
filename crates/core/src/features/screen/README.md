@@ -10,3 +10,4 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
   closes other programs.
 - Written from the protocol facts in `docs/screen-protocol.md`. No code from
   turing-smart-screen-python (GPL-3.0) is copied or translated.
+- The Bring-up test lives here and talks to the port itself, as the Core does not run then.

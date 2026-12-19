@@ -57,3 +57,39 @@ byte 5 = command code
 Run once on a real screen, with the vendor app closed, before anything is built on these
 facts: set brightness to 50 %, fill the screen red, then draw a 32×32 blue square at
 (10, 10). A square of the right colour, size and place confirms rows 3, 4, 9, 10, 11 and 12.
+
+The command walks through nine steps, asks after each what the screen shows, and ends with a
+report to paste back. In the repo folder, in PowerShell or a VS Code terminal (not "Run as
+administrator"):
+
+```
+cargo build -p tinypane-core
+.\target\debug\tinypane-core.exe bring-up-test
+```
+
+It needs the debug build: the release exe has no console, shares the keyboard with the shell and
+refuses. `TINYPANE_SCREEN=simulated` runs it on the Simulated screen instead, which says nothing
+about a real one.
+
+1. Red picture: the whole screen turns red; the link speed is measured. The time ends when the
+   port took the last write, so bytes the driver still holds are not counted.
+2. Blue square: a 32×32 square at (10, 10).
+3. Dark and back: the backlight goes off for 3 seconds, then on.
+4. Straight lines: black and white columns under a green bar; slanted lines mean a wrong end corner.
+5. Brightness: bright, then dim, then medium.
+6. PC sleep: whether the open port survives the PC's sleep.
+7. Other write sizes: fills with pixel writes of 64 bytes, 16384 bytes and the whole picture.
+8. Picture cut off half-way: what brings the screen back, opening the port again or a replug.
+9. Unplug while drawing: how an unplug shows. It comes last, as it power-cycles the screen.
+
+| Rows | Confirmed when |
+|---|---|
+| 1 | the screen was found (the two ids; the serial string is not read) |
+| 2, 17 | Red picture is right (115200 and the line settings, DTR on included, work) |
+| 3, 9, 11, 12 | Red picture, Blue square and Straight lines are right |
+| 4 | the same: commands and pixels sent as separate writes arrived separately. What a glued command does is not tried |
+| 5 | HELLO reply |
+| 6 / 7 | Brightness / Dark and back |
+| 10 | Straight lines are not slanted |
+| 13 | Link speed. Its time ends when the port took the last write, so bytes the driver still holds are not counted |
+| 16 | the Write size lines |

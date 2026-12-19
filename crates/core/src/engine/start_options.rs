@@ -4,9 +4,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::constants::data_folder::DATA_FOLDER_VARIABLE;
+use crate::constants::start_options::MAX_LOGGED_ARGUMENT_CHARACTERS;
 use crate::types::start_options::{StartOptions, Subcommand};
-
-const MAX_LOGGED_ARGUMENT_CHARACTERS: usize = 40;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartOptionsError {

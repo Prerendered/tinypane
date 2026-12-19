@@ -6,25 +6,46 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use tinypane_shared::constants::app::APP_NAME;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, KNOWN_FOLDER_FLAG};
+use windows::core::{GUID, HRESULT, PWSTR};
 
 use crate::platform::data_folder::{DataFolderError, DataFolderLocator};
+
+// Bound here because the windows crate's wrapper drops the pointer on failure, which leaks it.
+windows::core::link!("shell32.dll" "system" fn SHGetKnownFolderPath(
+    folder_id: *const GUID,
+    flags: KNOWN_FOLDER_FLAG,
+    token: HANDLE,
+    path: *mut PWSTR,
+) -> HRESULT);
 
 pub struct WindowsDataFolderLocator;
 
 impl DataFolderLocator for WindowsDataFolderLocator {
     fn get_default_path(&self) -> Result<PathBuf, DataFolderError> {
-        // SAFETY: the folder id is a valid static; no token is passed, so the current user's is used.
-        let known_folder =
-            unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
-                .map_err(|error| DataFolderError::NoDefaultPath {
-                    source: error.into(),
-                })?;
-        // SAFETY: on success the string is valid and null-terminated until it is freed below.
-        let path = PathBuf::from(OsString::from_wide(unsafe { known_folder.as_wide() }));
-        // SAFETY: the shell allocated the string with CoTaskMemAlloc, and it is freed once, after its last use.
+        let mut known_folder = PWSTR::null();
+        // SAFETY: the folder id and the out pointer are valid; a null token means the current user.
+        let result = unsafe {
+            SHGetKnownFolderPath(
+                &FOLDERID_LocalAppData,
+                KF_FLAG_DEFAULT,
+                HANDLE::default(),
+                &mut known_folder,
+            )
+        };
+        let local_app_data_path = result.ok().map(|()| {
+            // SAFETY: on success the string is valid and null-terminated until it is freed below.
+            PathBuf::from(OsString::from_wide(unsafe { known_folder.as_wide() }))
+        });
+        // SAFETY: null, or allocated by the shell with CoTaskMemAlloc; freed once, after its last use.
         unsafe { CoTaskMemFree(Some(known_folder.0 as *const c_void)) };
-        Ok(path.join(APP_NAME))
+        match local_app_data_path {
+            Ok(path) => Ok(path.join(APP_NAME)),
+            Err(error) => Err(DataFolderError::NoDefaultPath {
+                source: error.into(),
+            }),
+        }
     }
 }

@@ -1,5 +1,6 @@
 // Starts the Core step by step and shuts it down again.
 
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
@@ -9,9 +10,12 @@ use tracing::info;
 
 use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
 use crate::engine::engine_task::{Engine, run_engine};
+use crate::engine::screen::start_screen;
 use crate::engine::settings::load_settings;
 use crate::engine::start_options::StartOptionsError;
 use crate::features::screen::bring_up_test::BringUpTestError;
+use crate::features::screen::screen_thread::{ScreenHandle, ScreenThread};
+use crate::features::screen::simulated_screen::SimulatedScreen;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
 use crate::platform::{MessageLoop, MessageLoopStopper};
@@ -44,6 +48,8 @@ pub enum CoreError {
         "the Bring-up test needs the debug build, because this one cannot read the keyboard; run \"cargo build -p tinypane-core\" and then \"target\\debug\\tinypane-core.exe bring-up-test\""
     )]
     BringUpTestNeedsConsole,
+    #[error("could not start the screen thread")]
+    ScreenThreadStart { source: io::Error },
     #[error("the engine stopped unexpectedly")]
     EngineStopped,
 }
@@ -85,17 +91,29 @@ pub fn claim_data_folder(
 
 /// A started Core: the Engine thread runs, and the thread that calls `run` becomes the
 /// message loop's.
-#[derive(Debug)]
 pub struct RunningCore {
     engine: EngineHandle,
     engine_thread: JoinHandle<()>,
     stop_engine: oneshot::Sender<()>,
     message_loop: MessageLoop,
+    screen_thread: ScreenThread,
+    simulated_screen: Option<SimulatedScreen>,
     claimed: ClaimedDataFolder,
 }
 
+impl fmt::Debug for RunningCore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RunningCore")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Call it on the thread that will call `run`.
-pub fn start_core(claimed: ClaimedDataFolder) -> Result<RunningCore, CoreError> {
+pub fn start_core(
+    claimed: ClaimedDataFolder,
+    options: &StartOptions,
+) -> Result<RunningCore, CoreError> {
     let settings = load_settings(claimed.data_folder());
     let message_loop = MessageLoop::new().map_err(|source| CoreError::MessageLoop { source })?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -117,12 +135,22 @@ pub fn start_core(claimed: ClaimedDataFolder) -> Result<RunningCore, CoreError> 
             });
         })
         .map_err(|source| CoreError::EngineStart { source })?;
+    let (screen_thread, simulated_screen) = match start_screen(options) {
+        Ok(started) => started,
+        Err(error) => {
+            let _ = stop_engine.send(());
+            let _ = engine_thread.join();
+            return Err(error);
+        }
+    };
     info!("the core is running");
     Ok(RunningCore {
         engine: EngineHandle::new(sender),
         engine_thread,
         stop_engine,
         message_loop,
+        screen_thread,
+        simulated_screen,
         claimed,
     })
 }
@@ -139,6 +167,14 @@ impl Drop for StopMessageLoopOnDrop {
 impl RunningCore {
     pub fn engine(&self) -> &EngineHandle {
         &self.engine
+    }
+
+    pub fn screen(&self) -> &ScreenHandle {
+        self.screen_thread.handle()
+    }
+
+    pub fn simulated_screen(&self) -> Option<&SimulatedScreen> {
+        self.simulated_screen.as_ref()
     }
 
     pub fn stopper(&self) -> MessageLoopStopper {
@@ -160,6 +196,7 @@ impl RunningCore {
     pub fn shut_down(self) -> Result<(), CoreError> {
         let _ = self.stop_engine.send(());
         let join_result = self.engine_thread.join();
+        self.screen_thread.stop();
         drop(self.claimed);
         join_result.map_err(|_| CoreError::EngineStopped)
     }

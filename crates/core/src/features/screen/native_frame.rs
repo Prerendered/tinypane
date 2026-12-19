@@ -64,3 +64,26 @@ pub fn copy_dirty_rect_pixels(
         }
     }
 }
+
+/// Makes the rect in `target` equal to `source`; the part outside the Screen is ignored.
+pub fn copy_dirty_rect(source: &NativeFrame, dirty_rect: DirtyRect, target: &mut NativeFrame) {
+    let first_byte = usize::from(dirty_rect.x) * BYTES_PER_PIXEL;
+    let end_byte = ((usize::from(dirty_rect.x) + usize::from(dirty_rect.width)) * BYTES_PER_PIXEL)
+        .min(NATIVE_ROW_BYTES);
+    if first_byte >= end_byte {
+        return;
+    }
+    let source_rows = source.bytes().as_chunks::<NATIVE_ROW_BYTES>().0.iter();
+    let target_rows = target
+        .bytes_mut()
+        .as_chunks_mut::<NATIVE_ROW_BYTES>()
+        .0
+        .iter_mut();
+    for (source_row, target_row) in source_rows
+        .zip(target_rows)
+        .skip(usize::from(dirty_rect.y))
+        .take(usize::from(dirty_rect.height))
+    {
+        target_row[first_byte..end_byte].copy_from_slice(&source_row[first_byte..end_byte]);
+    }
+}

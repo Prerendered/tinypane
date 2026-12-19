@@ -1,5 +1,8 @@
 // Guards the marking of protocol values nobody has seen on a real Screen yet.
 
+use tinypane_core::constants::quit::QUIT_DEADLINE;
+use tinypane_core::constants::screen::{SCREEN_STOP_LIMIT, SCREEN_WRITE_TIMEOUT};
+
 const SOURCE: &str = include_str!("../../src/constants/screen.rs");
 
 /// Confirming a fact on hardware means removing its name here and `UNCONFIRMED` from its comment.
@@ -72,4 +75,14 @@ fn the_screen_size_is_not_marked_unconfirmed() {
 #[test]
 fn the_source_never_mentions_the_serial_port_library() {
     assert!(!SOURCE.contains("serialport"));
+}
+
+#[test]
+fn the_stop_limit_is_longer_than_the_write_timeout() {
+    assert!(SCREEN_STOP_LIMIT > SCREEN_WRITE_TIMEOUT);
+}
+
+#[test]
+fn the_stop_limit_is_shorter_than_the_quit_deadline() {
+    assert!(SCREEN_STOP_LIMIT < QUIT_DEADLINE);
 }

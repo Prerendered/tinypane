@@ -1,7 +1,9 @@
 // Covers the rotation to the native portrait and the cutting of pixels.
 
 use tinypane_core::constants::frame::FULL_FRAME_BYTES;
-use tinypane_core::features::screen::native_frame::{copy_dirty_rect_pixels, rotate_to_native};
+use tinypane_core::features::screen::native_frame::{
+    copy_dirty_rect, copy_dirty_rect_pixels, rotate_to_native,
+};
 use tinypane_core::types::frame::{DirtyRect, Frame, NativeFrame, Rgb565};
 use tinypane_core::types::layout::Orientation;
 
@@ -217,4 +219,107 @@ fn a_rect_outside_the_screen_gives_fewer_bytes_without_panicking() {
         assert!(pixels.len() < asked, "{outside:?}");
         assert!(pixels.len() <= FULL_FRAME_BYTES, "{outside:?}");
     }
+}
+
+/// Every pixel of `native` that lies in `area`, and only those, must come from `source`;
+/// everything else must still be `before`'s.
+fn assert_only_area_changed(
+    native: &NativeFrame,
+    before: &NativeFrame,
+    source: &NativeFrame,
+    area: DirtyRect,
+) {
+    for y in 0..480usize {
+        for x in 0..NATIVE_WIDTH {
+            let is_inside = x >= usize::from(area.x)
+                && x < usize::from(area.x) + usize::from(area.width)
+                && y >= usize::from(area.y)
+                && y < usize::from(area.y) + usize::from(area.height);
+            let expected = if is_inside { source } else { before };
+            assert_eq!(
+                native_pixel(native, x, y),
+                native_pixel(expected, x, y),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn copying_a_rect_changes_only_the_rect_to_the_sources_pixels() {
+    let source = rotated(&patterned_frame(Orientation::Portrait));
+    let before = NativeFrame::default();
+    let mut target = before.clone();
+    let area = rect(16, 24, 40, 40);
+
+    copy_dirty_rect(&source, area, &mut target);
+
+    assert_only_area_changed(&target, &before, &source, area);
+}
+
+#[test]
+fn copying_the_full_screen_gives_an_equal_native_frame() {
+    let source = rotated(&patterned_frame(Orientation::Landscape));
+    let mut target = NativeFrame::default();
+
+    copy_dirty_rect(&source, rect(0, 0, 320, 480), &mut target);
+
+    assert!(target == source);
+}
+
+#[test]
+fn copying_a_rect_over_the_right_or_bottom_edge_changes_only_what_is_inside() {
+    let source = rotated(&patterned_frame(Orientation::Portrait));
+    for area in [
+        rect(312, 0, 16, 8),
+        rect(0, 472, 8, 16),
+        rect(316, 476, 16, 16),
+    ] {
+        let before = NativeFrame::default();
+        let mut target = before.clone();
+
+        copy_dirty_rect(&source, area, &mut target);
+
+        assert_only_area_changed(&target, &before, &source, area);
+    }
+}
+
+#[test]
+fn copying_a_rect_outside_the_screen_changes_nothing_and_does_not_panic() {
+    let source = rotated(&patterned_frame(Orientation::Portrait));
+    for outside in [
+        rect(320, 0, 8, 8),
+        rect(0, 480, 8, 8),
+        rect(u16::MAX, u16::MAX, u16::MAX, u16::MAX),
+        rect(u16::MAX, 0, 8, 8),
+    ] {
+        let before = NativeFrame::default();
+        let mut target = before.clone();
+
+        copy_dirty_rect(&source, outside, &mut target);
+
+        assert!(target == before, "{outside:?}");
+    }
+}
+
+#[test]
+fn copying_a_rect_wider_and_taller_than_the_screen_copies_the_whole_screen() {
+    let source = rotated(&patterned_frame(Orientation::Portrait));
+    let mut target = NativeFrame::default();
+
+    copy_dirty_rect(&source, rect(0, 0, u16::MAX, u16::MAX), &mut target);
+
+    assert!(target == source);
+}
+
+#[test]
+fn copying_an_empty_rect_changes_nothing() {
+    let source = rotated(&patterned_frame(Orientation::Portrait));
+    let before = NativeFrame::default();
+    let mut target = before.clone();
+
+    copy_dirty_rect(&source, rect(8, 8, 0, 16), &mut target);
+    copy_dirty_rect(&source, rect(8, 8, 16, 0), &mut target);
+
+    assert!(target == before);
 }

@@ -19,6 +19,9 @@ The release exe has no console, so a shell does not wait for it. Use
 `start /wait tinypane-core ...` in cmd; Git Bash waits by itself. The log is `logs/core.log`
 in the data folder.
 
+The exe opens the real Screen unless `TINYPANE_SCREEN=simulated` is set; `bash scripts/dev.sh core`
+sets it.
+
 The Bring-up test checks a real Screen with one command, in the repo folder, in PowerShell or a
 VS Code terminal (not "Run as administrator"):
 

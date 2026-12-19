@@ -76,6 +76,12 @@ pub const LINK_BYTES_PER_SECOND: u32 = 220_000;
 /// would cut off a healthy Screen. It must also stay under the 3 s that Quit may take.
 pub const SCREEN_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long stopping waits for the screen thread.
+///
+/// Longer than `SCREEN_WRITE_TIMEOUT`, so a write that fails in time still closes the port;
+/// shorter than the 3 s that Quit may take.
+pub const SCREEN_STOP_LIMIT: Duration = Duration::from_millis(2_500);
+
 /// The Windows error for opening a port another program holds.
 pub const ACCESS_DENIED_OS_CODE: i32 = 5;
 

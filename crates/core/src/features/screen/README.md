@@ -11,3 +11,7 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
 - Written from the protocol facts in `docs/screen-protocol.md`. No code from
   turing-smart-screen-python (GPL-3.0) is copied or translated.
 - The Bring-up test lives here and talks to the port itself, as the Core does not run then.
+- While the Core runs, the screen thread is the only holder of a transport. Everyone else
+  publishes Frames and requests through `ScreenHandle` and never waits for a write.
+- The start Frame has an edge line and four marks, one per corner: solid square top-left,
+  ring top-right, plus bottom-left, stairs bottom-right.

@@ -1,17 +1,19 @@
 // Runs a whole Core inside a test and ends it afterwards.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tinypane_core::engine::core_start::{CoreError, RunningCore, claim_data_folder, start_core};
 use tinypane_core::features::screen::screen_thread::ScreenHandle;
 use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
+use tinypane_core::platform::CorePlatform;
 use tinypane_core::types::engine::EngineHandle;
 use tinypane_core::types::screen::ScreenStatus;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
-use crate::tools::fake_platform::build_forbidden_locator;
+use crate::tools::fake_platform::build_fake_platform;
+use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::temp_data_folder::TempDataFolder;
 
 static PANICKING_TESTS: Mutex<()> = Mutex::new(());
@@ -21,6 +23,7 @@ static PANICKING_TESTS: Mutex<()> = Mutex::new(());
 /// Shuts down on drop, so a failing test leaves no Engine thread and no instance lock behind.
 pub struct CoreHarness {
     running: Option<RunningCore>,
+    tray_icon: FakeTrayIcon,
     // Declared after the Core, so the Data folder outlives it.
     _data_folder: Option<TempDataFolder>,
 }
@@ -36,11 +39,16 @@ impl CoreHarness {
             options.is_screen_simulated,
             "a test must not start a Core on the real Screen"
         );
-        let locator = build_forbidden_locator();
-        let claimed = claim_data_folder(options, locator.as_ref())?;
-        let running = start_core(claimed, options)?;
+        let tray_icon = FakeTrayIcon::default();
+        let platform = CorePlatform {
+            tray_icon: Arc::new(tray_icon.clone()),
+            ..build_fake_platform(false)
+        };
+        let claimed = claim_data_folder(options, platform.data_folder_locator.as_ref())?;
+        let running = start_core(claimed, options, &platform)?;
         Ok(CoreHarness {
             running: Some(running),
+            tray_icon,
             _data_folder: None,
         })
     }
@@ -56,6 +64,12 @@ impl CoreHarness {
         let mut harness = CoreHarness::start(&options).unwrap();
         harness._data_folder = Some(data_folder);
         harness
+    }
+
+    /// The fake Tray icon the Core shows its views on. The harness never runs the message loop,
+    /// so the icon is never added; the views are recorded all the same.
+    pub fn tray_icon(&self) -> &FakeTrayIcon {
+        &self.tray_icon
     }
 
     pub fn engine(&self) -> &EngineHandle {

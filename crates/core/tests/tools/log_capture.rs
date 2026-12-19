@@ -20,7 +20,14 @@ pub fn capture_logs<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     let subscriber = LineSubscriber {
         lines: Arc::clone(&lines),
     };
+    // With a single live subscriber, tracing asks only the thread that reaches a log line first
+    // and caches its answer for every thread: a thread without a subscriber would switch the
+    // line off for the capturing one. A second live subscriber makes it ask every one.
+    let second_dispatch = tracing::Dispatch::new(LineSubscriber {
+        lines: Arc::new(Mutex::new(Vec::new())),
+    });
     let result = tracing::subscriber::with_default(subscriber, run);
+    drop(second_dispatch);
     let captured = std::mem::take(&mut *lines.lock().unwrap());
     (result, captured)
 }

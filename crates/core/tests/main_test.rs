@@ -1,18 +1,21 @@
 // Runs the real Core executable.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tinypane_core::constants::data_folder::{DATA_FOLDER_VARIABLE, INSTANCE_LOCK_FILE_NAME};
+use tinypane_core::constants::data_folder::DATA_FOLDER_VARIABLE;
+use tinypane_core::constants::log::LOG_FILE_PATH;
 use tinypane_core::platform::build_platform;
 
 use crate::tools::temp_data_folder::TempDataFolder;
 
 const CORE_BINARY: &str = env!("CARGO_BIN_EXE_tinypane-core");
 const RETRY_LIMIT: Duration = Duration::from_secs(5);
+const RUN_TO_THE_END_LIMIT: Duration = Duration::from_secs(15);
 
 /// Kills and waits for its process when dropped, so no test leaves a Core running.
 struct RunningProcess {
@@ -47,9 +50,39 @@ fn build_command(data_folder_path: &Path) -> Command {
     command
 }
 
+/// Runs a command that must end by itself. Its streams are read on threads of their own, so a
+/// full pipe cannot block it, and a process that does not end within the limit is killed and
+/// fails the test.
 fn run_to_the_end(mut command: Command) -> Output {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    command.output().unwrap()
+    let mut child = command.spawn().unwrap();
+    let stdout_reader = read_in_background(child.stdout.take().unwrap());
+    let stderr_reader = read_in_background(child.stderr.take().unwrap());
+    let limit = Instant::now() + RUN_TO_THE_END_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the Core did not exit within {RUN_TO_THE_END_LIMIT:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: stdout_reader.join().unwrap(),
+        stderr: stderr_reader.join().unwrap(),
+    }
+}
+
+fn read_in_background(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        bytes
+    })
 }
 
 /// Starts a Core that is meant to keep running; its standard streams go nowhere, so nothing
@@ -75,16 +108,22 @@ fn assert_one_line(bytes: &[u8]) {
     );
 }
 
+/// Waits for the line the Core logs once it holds the instance lock and runs.
 fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mut RunningProcess) {
+    let log_path = data_folder_path.join(LOG_FILE_PATH);
     let limit = Instant::now() + Duration::from_secs(10);
-    while !data_folder_path.join(INSTANCE_LOCK_FILE_NAME).exists() {
+    loop {
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("the core is running") {
+            return;
+        }
         assert!(
             process.child.try_wait().unwrap().is_none(),
             "the first Core ended on its own"
         );
         assert!(
             Instant::now() < limit,
-            "the first Core never created its lock file"
+            "the first Core never logged that it runs"
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -116,16 +155,8 @@ fn normal_token_second_core_exits_with_one_line_and_the_first_keeps_running() {
     let mut first = start_staying_process(&data_folder_path);
     wait_until_the_process_holds_the_folder(&data_folder_path, &mut first);
 
-    // The lock file exists a moment before it is locked, so the first try may still succeed
-    // in claiming it; keep trying until a second Core is refused.
-    let limit = Instant::now() + RETRY_LIMIT;
-    let second = loop {
-        let output = run_to_the_end(build_command(&data_folder_path));
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        if stderr.contains("already running") || Instant::now() > limit {
-            break output;
-        }
-    };
+    // The first Core logged that it runs, so it holds the lock and the second must be refused.
+    let second = run_to_the_end(build_command(&data_folder_path));
 
     assert!(!second.status.success());
     assert_one_line(&second.stderr);

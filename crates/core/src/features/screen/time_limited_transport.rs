@@ -16,13 +16,15 @@ enum Request {
 type Reply = Result<Vec<u8>, ScreenTransportError>;
 
 /// The inner transport lives on a thread of its own and does one call at a time.
+///
+/// A read's timeout must stay well below the hang limit, or a slow reply is reported as a hang.
 pub struct TimeLimitedTransport {
     port_name: String,
     hang_limit: Duration,
     requests: Option<Sender<Request>>,
     replies: Receiver<Reply>,
     inner_dropped: Receiver<()>,
-    is_failed: bool,
+    has_hung_call: bool,
 }
 
 impl TimeLimitedTransport {
@@ -65,8 +67,13 @@ impl TimeLimitedTransport {
             requests: Some(requests),
             replies,
             inner_dropped,
-            is_failed: false,
+            has_hung_call: false,
         })
+    }
+
+    /// True once a call got no result in time or the thread is gone: the port may still be held.
+    pub fn has_hung_call(&self) -> bool {
+        self.has_hung_call
     }
 
     fn build_hang_error(&self) -> ScreenTransportError {
@@ -77,7 +84,7 @@ impl TimeLimitedTransport {
     }
 
     fn call(&mut self, request: Request) -> Reply {
-        if self.is_failed {
+        if self.has_hung_call {
             return Err(self.build_hang_error());
         }
         let is_sent = self
@@ -92,7 +99,7 @@ impl TimeLimitedTransport {
         match reply {
             Ok(reply) => reply,
             Err(_) => {
-                self.is_failed = true;
+                self.has_hung_call = true;
                 Err(self.build_hang_error())
             }
         }
@@ -124,7 +131,7 @@ impl Drop for TimeLimitedTransport {
     /// inner transport is closed. After a hang it does not: the thread ends when the call does.
     fn drop(&mut self) {
         self.requests = None;
-        if !self.is_failed {
+        if !self.has_hung_call {
             let _ = self.inner_dropped.recv_timeout(self.hang_limit);
         }
     }

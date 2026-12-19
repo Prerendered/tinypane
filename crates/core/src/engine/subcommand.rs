@@ -1,6 +1,6 @@
 // Refuses administrator rights, then runs what this start was asked for.
 
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, IsTerminal};
 
 use crate::constants::bring_up_test::ANSWER_WAIT_LIMIT;
 use crate::constants::start_options::IS_WINDOWLESS_BUILD;
@@ -35,6 +35,7 @@ pub fn run_subcommand(options: &StartOptions, platform: &CorePlatform) -> Result
                 BufReader::new(io::stdin()),
                 io::stdout(),
                 ANSWER_WAIT_LIMIT,
+                io::stdin().is_terminal(),
             )
             .map_err(|source| BringUpTestError::Conversation { source })?;
             start_bring_up_test(options, &mut conversation)

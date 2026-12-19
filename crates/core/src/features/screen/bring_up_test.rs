@@ -10,15 +10,16 @@ use crate::constants::bring_up_test::{
     BRING_UP_STEP_COUNT, COMING_BACK_TEXT, CUT_OFF_BYTES, CUT_OFF_QUESTION, CUT_OFF_STEP,
     DARK_QUESTION, DARK_STEP, DIM_PERCENT, DIM_TEXT, FULL_SCREEN, GOING_DARK_TEXT, GREEN,
     HELLO_REPLY_LABEL, INTRO_TEXT, LATER_HELLO_REPLY_LABEL, LINES_BOX, LINES_QUESTION, LINES_STEP,
-    LINK_SPEED_LABEL, LOOK_AGAIN_PROMPT, LOOK_TIME, MANUAL_CHECKS_TEXT,
+    LINK_SPEED_LABEL, LINK_SPEED_NOTE, LOOK_AGAIN_PROMPT, LOOK_TIME, MANUAL_CHECKS_TEXT,
     MAX_BROKEN_ANSWERS_IN_A_ROW, NO_HELLO_REPLY_VALUE, PICTURE_AFTER_REPLUG_LABEL,
     PICTURE_AFTER_SLEEP_LABEL, PICTURE_AFTER_UNPLUGGING_LABEL, PICTURE_WITHOUT_UNPLUGGING_LABEL,
     PIXEL_WRITE_SIZE_FILLS, PIXEL_WRITE_SIZE_LABEL, PLUG_IN_PROMPT, PORT_AFTER_REPLUG_LABEL,
-    PORT_AFTER_SLEEP_LABEL, PORT_HANG_LIMIT, PORT_LABEL, PORT_STILL_OPEN_VALUE, POWER_ON_LABEL,
-    POWER_ON_QUESTION, RECONNECT_ATTEMPTS, RECONNECT_INTERVAL, RECOVERY_QUESTION, RED,
-    RED_AFTER_REPLUG_TEXT, RED_QUESTION, RED_STEP, REOPEN_TEXT, REPEAT_KEY, REPLUG_PROMPT,
-    RUN_TITLE, SKIP_KEY, SKIPPED_VALUE, SLEEP_QUESTION, SLEEP_STEP, STOP_KEY, STOPPED_LABEL,
-    UNPLUG_STEP, UNPLUG_WAIT_LIMIT, WRITE_SIZE_QUESTION, WRITE_SIZES_STEP,
+    PORT_AFTER_SLEEP_LABEL, PORT_HANG_LIMIT, PORT_HELD_AFTER_HANG_TEXT, PORT_LABEL,
+    PORT_STILL_OPEN_VALUE, POWER_ON_LABEL, POWER_ON_QUESTION, RECONNECT_ATTEMPTS,
+    RECONNECT_INTERVAL, RECOVERY_QUESTION, RED, RED_AFTER_REPLUG_TEXT, RED_QUESTION, RED_STEP,
+    REOPEN_TEXT, REPEAT_KEY, REPLUG_PROMPT, RUN_TITLE, SKIP_KEY, SKIPPED_VALUE, SLEEP_QUESTION,
+    SLEEP_STEP, STOP_KEY, STOPPED_LABEL, UNPLUG_STEP, UNPLUG_WAIT_LIMIT, WRITE_SIZE_QUESTION,
+    WRITE_SIZES_STEP,
 };
 use crate::constants::screen::{PIXEL_CHUNK_BYTES, SCREEN_WRITE_TIMEOUT};
 use crate::features::screen::bring_up_conversation::BringUpConversation;
@@ -74,7 +75,8 @@ pub fn run_bring_up_test(
     connect_screen: &mut ConnectScreen<'_>,
     conversation: &mut dyn BringUpConversation,
 ) -> Result<(), BringUpTestError> {
-    let opened = open_screen(connect_screen).map_err(build_first_connect_error)?;
+    let opened =
+        open_screen(connect_screen).map_err(|failed| build_first_connect_error(failed.error))?;
     let mut run = Run {
         connect_screen,
         conversation,
@@ -83,6 +85,8 @@ pub fn run_bring_up_test(
         findings: Vec::new(),
         suspect_rows: BTreeSet::new(),
         known_hello_replies: Vec::new(),
+        is_every_step_answered: true,
+        has_abandoned_call: false,
         broken_in_a_row: 0,
         step_title: "",
     };
@@ -106,15 +110,29 @@ struct OpenedScreen {
     hello_reply: HelloReply,
 }
 
+struct FailedOpen {
+    error: ScreenTransportError,
+    has_hung_call: bool,
+}
+
+impl From<ScreenTransportError> for FailedOpen {
+    fn from(error: ScreenTransportError) -> FailedOpen {
+        FailedOpen {
+            error,
+            has_hung_call: false,
+        }
+    }
+}
+
 /// Connects, wraps the transport so no call can hang, and prepares the Screen. Draws nothing.
-fn open_screen(
-    connect_screen: &mut ConnectScreen<'_>,
-) -> Result<OpenedScreen, ScreenTransportError> {
+fn open_screen(connect_screen: &mut ConnectScreen<'_>) -> Result<OpenedScreen, FailedOpen> {
     let connected = connect_screen()?;
     let mut transport =
         TimeLimitedTransport::new(connected.transport, &connected.port_name, PORT_HANG_LIMIT)?;
-    let hello_reply = prepare_screen(&mut transport)
-        .map_err(|error| build_transport_error(error, &connected.port_name))?;
+    let hello_reply = prepare_screen(&mut transport).map_err(|error| FailedOpen {
+        error: build_transport_error(error, &connected.port_name),
+        has_hung_call: transport.has_hung_call(),
+    })?;
     Ok(OpenedScreen {
         transport,
         port_name: connected.port_name,
@@ -222,6 +240,9 @@ struct Run<'run, 'connect> {
     findings: Vec<BringUpFinding>,
     suspect_rows: BTreeSet<u8>,
     known_hello_replies: Vec<HelloReply>,
+    is_every_step_answered: bool,
+    /// A closed connection had a call that never ended, so its thread may still hold the port.
+    has_abandoned_call: bool,
     broken_in_a_row: u32,
     step_title: &'static str,
 }
@@ -229,6 +250,7 @@ struct Run<'run, 'connect> {
 impl<'run, 'connect> Run<'run, 'connect> {
     fn accept(&mut self, opened: OpenedScreen) {
         self.screen = Some(opened.transport);
+        self.has_abandoned_call = false;
         self.port_name = opened.port_name;
         if !self.known_hello_replies.contains(&opened.hello_reply) {
             if !self.known_hello_replies.is_empty() {
@@ -238,6 +260,12 @@ impl<'run, 'connect> Run<'run, 'connect> {
                 });
             }
             self.known_hello_replies.push(opened.hello_reply);
+        }
+    }
+
+    fn close_screen(&mut self) {
+        if let Some(transport) = self.screen.take() {
+            self.has_abandoned_call |= transport.has_hung_call();
         }
     }
 
@@ -278,7 +306,11 @@ impl<'run, 'connect> Run<'run, 'connect> {
     }
 
     fn tell_end(&mut self) -> Result<(), BringUpTestError> {
-        let report = format_report(&self.findings, &self.suspect_rows);
+        let report = format_report(
+            &self.findings,
+            &self.suspect_rows,
+            self.is_every_step_answered,
+        );
         self.conversation.tell(&format!("\n{report}"))?;
         self.conversation.tell(&format!("\n{MANUAL_CHECKS_TEXT}"))?;
         Ok(())
@@ -395,7 +427,15 @@ impl<'run, 'connect> Run<'run, 'connect> {
     fn stop(&mut self) -> StepResult {
         let title = self.step_title;
         self.set_finding(STOPPED_LABEL, title);
+        self.is_every_step_answered = false;
         Ok(Flow::Stop)
+    }
+
+    fn skip(&mut self) -> StepResult {
+        let title = self.step_title;
+        self.set_finding(title, SKIPPED_VALUE);
+        self.is_every_step_answered = false;
+        Ok(Flow::Continue)
     }
 
     /// Tells the rows an answer points to and counts Broken answers in a row; true when the run
@@ -438,6 +478,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
                     label,
                     format!("connection lost: {}", format_error_chain(&error)),
                 );
+                self.is_every_step_answered = false;
                 self.replug()
             }
         }
@@ -445,7 +486,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
 
     /// Never draws: with a wrong end corner a fill itself breaks the Screen.
     fn replug(&mut self) -> StepResult {
-        self.screen = None;
+        self.close_screen();
         match self.ask_line(REPLUG_PROMPT)? {
             Some(answer) if !is_key(&answer, STOP_KEY) => self.reconnect(),
             _ => self.stop(),
@@ -454,7 +495,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
 
     /// The old port is closed first, as it is exclusive.
     fn reconnect(&mut self) -> StepResult {
-        self.screen = None;
+        self.close_screen();
         loop {
             let mut last_error = None;
             for attempt in 0..RECONNECT_ATTEMPTS {
@@ -466,7 +507,10 @@ impl<'run, 'connect> Run<'run, 'connect> {
                         self.accept(opened);
                         return Ok(Flow::Continue);
                     }
-                    Err(error) => last_error = Some(error),
+                    Err(failed) => {
+                        self.has_abandoned_call |= failed.has_hung_call;
+                        last_error = Some(failed.error);
+                    }
                 }
             }
             if let Some(error) = last_error {
@@ -474,6 +518,10 @@ impl<'run, 'connect> Run<'run, 'connect> {
                     "Could not connect to the Screen: {}",
                     format_error_chain(&error)
                 ))?;
+                let is_port_busy = matches!(error, ScreenTransportError::PortBusy { .. });
+                if is_port_busy && self.has_abandoned_call {
+                    self.conversation.tell(PORT_HELD_AFTER_HANG_TEXT)?;
+                }
             }
             match self.ask_line(LOOK_AGAIN_PROMPT)? {
                 Some(answer) if !is_key(&answer, STOP_KEY) => {}
@@ -484,14 +532,16 @@ impl<'run, 'connect> Run<'run, 'connect> {
 
     /// One attempt, because a failure here is itself the result of the step.
     fn reopen_once(&mut self, label: &str) -> bool {
-        self.screen = None;
+        self.close_screen();
         match open_screen(self.connect_screen) {
             Ok(opened) => {
                 self.accept(opened);
                 true
             }
-            Err(error) => {
-                self.set_finding(label, format!("failed: {}", format_error_chain(&error)));
+            Err(failed) => {
+                self.has_abandoned_call |= failed.has_hung_call;
+                let reason = format_error_chain(&failed.error);
+                self.set_finding(label, format!("failed: {reason}"));
                 false
             }
         }
@@ -531,7 +581,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
         })?;
         let elapsed = started.elapsed();
         let value = format!(
-            "{} KB/s ({} bytes in {:.2} s)",
+            "{} KB/s ({} bytes in {:.2} s, {LINK_SPEED_NOTE})",
             calculate_link_speed(pixels.len(), elapsed),
             pixels.len(),
             elapsed.as_secs_f64()
@@ -583,10 +633,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
     ) -> StepResult {
         match self.ask_step(number, step)? {
             StepAnswer::Start => {}
-            StepAnswer::Skip => {
-                self.set_finding(step.title, SKIPPED_VALUE);
-                return Ok(Flow::Continue);
-            }
+            StepAnswer::Skip => return self.skip(),
             StepAnswer::Stop => return self.stop(),
         }
         loop {
@@ -607,10 +654,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
     fn run_sleep_step(&mut self) -> StepResult {
         match self.ask_step(6, &SLEEP_STEP)? {
             StepAnswer::Start => {}
-            StepAnswer::Skip => {
-                self.set_finding(SLEEP_STEP.title, SKIPPED_VALUE);
-                return Ok(Flow::Continue);
-            }
+            StepAnswer::Skip => return self.skip(),
             StepAnswer::Stop => return self.stop(),
         }
         let Answer::Choice(choice) = self.ask_question(SLEEP_QUESTION, false)? else {
@@ -646,10 +690,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
     fn run_write_sizes_step(&mut self) -> StepResult {
         match self.ask_step(7, &WRITE_SIZES_STEP)? {
             StepAnswer::Start => {}
-            StepAnswer::Skip => {
-                self.set_finding(WRITE_SIZES_STEP.title, SKIPPED_VALUE);
-                return Ok(Flow::Continue);
-            }
+            StepAnswer::Skip => return self.skip(),
             StepAnswer::Stop => return self.stop(),
         }
         for fill in PIXEL_WRITE_SIZE_FILLS {
@@ -688,10 +729,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
     fn run_cut_off_step(&mut self) -> StepResult {
         match self.ask_step(8, &CUT_OFF_STEP)? {
             StepAnswer::Start => {}
-            StepAnswer::Skip => {
-                self.set_finding(CUT_OFF_STEP.title, SKIPPED_VALUE);
-                return Ok(Flow::Continue);
-            }
+            StepAnswer::Skip => return self.skip(),
             StepAnswer::Stop => return self.stop(),
         }
         let pixels = build_solid_pixels(BLUE, FULL_SCREEN);
@@ -707,7 +745,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
             return self.handle_interrupt(CUT_OFF_STEP.title, interrupt);
         }
         // Closing the port is what leaves the picture unfinished.
-        self.screen = None;
+        self.close_screen();
         let Answer::Choice(choice) = self.ask_question(CUT_OFF_QUESTION, false)? else {
             return self.stop();
         };
@@ -730,10 +768,7 @@ impl<'run, 'connect> Run<'run, 'connect> {
     fn run_unplug_step(&mut self) -> StepResult {
         match self.ask_step(9, &UNPLUG_STEP)? {
             StepAnswer::Start => {}
-            StepAnswer::Skip => {
-                self.set_finding(UNPLUG_STEP.title, SKIPPED_VALUE);
-                return Ok(Flow::Continue);
-            }
+            StepAnswer::Skip => return self.skip(),
             StepAnswer::Stop => return self.stop(),
         }
         let outcome =
@@ -749,16 +784,17 @@ impl<'run, 'connect> Run<'run, 'connect> {
         else {
             let value = format!("not unplugged within {} s", UNPLUG_WAIT_LIMIT.as_secs());
             self.set_finding(UNPLUG_STEP.title, value);
+            self.is_every_step_answered = false;
             return Ok(Flow::Continue);
         };
         let value = format!(
-            "noticed after {:.2} s (limit {} s): {}",
+            "the write failed after {:.2} s (limit {} s): {}",
             last_write_time.as_secs_f64(),
             SCREEN_WRITE_TIMEOUT.as_secs(),
             format_error_chain(&error)
         );
         self.set_finding(UNPLUG_STEP.title, value);
-        self.screen = None;
+        self.close_screen();
         match self.ask_line(PLUG_IN_PROMPT)? {
             Some(answer) if !is_key(&answer, STOP_KEY) => {}
             _ => return self.stop(),
@@ -767,7 +803,9 @@ impl<'run, 'connect> Run<'run, 'connect> {
             return self.stop();
         };
         self.set_finding(POWER_ON_LABEL, choice.text);
-        self.note_answer(choice)?;
+        if self.note_answer(choice)? {
+            return self.stop();
+        }
         proceed!(self.reconnect());
         let port_name = self.port_name.clone();
         self.set_finding(PORT_AFTER_REPLUG_LABEL, port_name);

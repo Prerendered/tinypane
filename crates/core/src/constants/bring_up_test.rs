@@ -100,7 +100,8 @@ pub const RECONNECT_ATTEMPTS: u32 = 20;
 /// Time enough to find the cable; after that the step ends without an unplug.
 pub const UNPLUG_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
-/// Well above the 2 s write timeout: a call that takes longer ignores it.
+/// For every call to the port, reads included. Well above the 2 s write timeout and any read
+/// timeout in use (HELLO, 500 ms): a call that takes longer ignores its own timeout.
 pub const PORT_HANG_LIMIT: Duration = Duration::from_secs(5);
 
 /// The straight lines are the fourth picture, and only they tell a wrong end corner from a dead
@@ -480,7 +481,8 @@ Plan about 15 minutes. It installs nothing and changes nothing on your PC.
 - Look at the Screen, not at this window, after you press Enter.
 - If a picture stays broken, unplug the Screen and plug it in again.
 - The report appears only in this window, at the end. Nothing is saved.
-- After 15 minutes without an answer the test ends and shows the report.";
+- After 15 minutes without an answer the test ends and shows the report.
+- Answer only when this window asks. Keys pressed earlier are thrown away.";
 
 /// Asked when the Screen may no longer follow commands: a power-cycle brings it back.
 pub const REPLUG_PROMPT: &str = "\
@@ -519,6 +521,9 @@ pub const PORT_THREAD_NAME: &str = "bring-up port";
 /// Like the 220 KB/s of the protocol table.
 pub const BYTES_PER_KILOBYTE: u64 = 1000;
 
+/// The time is counted in microseconds, the speed per second.
+pub const MICROSECONDS_PER_SECOND: u128 = 1_000_000;
+
 /// Keeps a zero time from dividing by zero.
 pub const SHORTEST_MEASURED_TIME: Duration = Duration::from_micros(1);
 
@@ -546,6 +551,12 @@ pub const ANSWER_OR_REPEAT_HINT: &str = "Type the number and press Enter (r = sh
 
 /// Asked when the Screen could not be found after a replug.
 pub const LOOK_AGAIN_PROMPT: &str = "Press Enter to look again (q = stop and show the report)";
+
+/// Told when the port is busy after a hung call, so nobody looks for another program.
+pub const PORT_HELD_AFTER_HANG_TEXT: &str = "\
+An earlier call to the port did not end, so this test may hold it itself.
+Unplug the Screen, wait 3 seconds, plug it in again and press Enter.
+If it stays like this, stop with q and run this command again.";
 
 /// Told before the backlight goes off.
 pub const GOING_DARK_TEXT: &str = "Now the Screen goes dark.";
@@ -591,6 +602,9 @@ pub const NO_HELLO_REPLY_VALUE: &str = "none (some Screens never answer)";
 /// The value of the suspect rows when no answer pointed to one.
 pub const NO_SUSPECT_ROWS: &str = "none";
 
+/// The same for a run in which a step was skipped, cut short or never reached.
+pub const NO_SUSPECT_ROWS_SO_FAR: &str = "none so far, but not every step was answered";
+
 /// Label of the port in the report.
 pub const PORT_LABEL: &str = "Port";
 
@@ -605,6 +619,9 @@ pub const PIXEL_WRITE_SIZE_LABEL: &str = "Pixel write size";
 
 /// Label of the speed measured in the first step.
 pub const LINK_SPEED_LABEL: &str = "Link speed";
+
+/// Stands behind the link speed: bytes the driver still holds at that moment are not counted.
+pub const LINK_SPEED_NOTE: &str = "until the port took the last write";
 
 /// Label of the step a run that ended early was in.
 pub const STOPPED_LABEL: &str = "Stopped at";

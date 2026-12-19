@@ -29,6 +29,8 @@ cargo build -p tinypane-core
 
 - It needs the debug build: the release exe shares the keyboard with the shell, loses the
   answers, and refuses with one line.
+- At a keyboard, keys pressed before a question are thrown away; piped input is taken line by
+  line.
 - Its report is only shown in the window at the end. Nothing is written to the data folder or
   the log.
 - `bash scripts/dev.sh core bring-up-test` runs it on the Simulated screen.

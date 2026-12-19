@@ -71,7 +71,8 @@ It needs the debug build: the release exe has no console, shares the keyboard wi
 refuses. `TINYPANE_SCREEN=simulated` runs it on the Simulated screen instead, which says nothing
 about a real one.
 
-1. Red picture: the whole screen turns red; the link speed is measured.
+1. Red picture: the whole screen turns red; the link speed is measured. The time ends when the
+   port took the last write, so bytes the driver still holds are not counted.
 2. Blue square: a 32×32 square at (10, 10).
 3. Dark and back: the backlight goes off for 3 seconds, then on.
 4. Straight lines: black and white columns under a green bar; slanted lines mean a wrong end corner.
@@ -90,5 +91,5 @@ about a real one.
 | 5 | HELLO reply |
 | 6 / 7 | Brightness / Dark and back |
 | 10 | Straight lines are not slanted |
-| 13 | Link speed |
+| 13 | Link speed. Its time ends when the port took the last write, so bytes the driver still holds are not counted |
 | 16 | the Write size lines |

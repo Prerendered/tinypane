@@ -135,7 +135,7 @@ impl SerialPorts for FakePorts {
     fn open_port(&self, port_name: &str) -> serialport::Result<Box<dyn OpenSerialPort>> {
         self.opened.borrow_mut().push(port_name.to_string());
         match &self.open_error {
-            Some((kind, description)) => Err(serialport::Error::new(kind.clone(), description)),
+            Some((kind, description)) => Err(serialport::Error::new(*kind, description)),
             None => Ok(Box::new(FakePort {
                 record: Arc::clone(&self.record),
             })),
@@ -739,4 +739,60 @@ fn read_reply_returns_disconnected_when_only_the_restore_fails() {
         result,
         Err(ScreenTransportError::Disconnected { .. })
     ));
+}
+
+#[test]
+fn read_reply_retries_an_interrupted_read() {
+    let (mut transport, record) = connected_transport();
+    script_reads(
+        &record,
+        vec![
+            ReadStep::Fail(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(vec![1, 2, 3, 4, 5, 6]),
+        ],
+    );
+    let mut buffer = [0u8; 6];
+
+    transport
+        .read_reply(&mut buffer, Duration::from_millis(500))
+        .unwrap();
+
+    assert_eq!(buffer, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn read_reply_collects_a_reply_that_arrives_one_byte_at_a_time() {
+    let (mut transport, record) = connected_transport();
+    script_reads(
+        &record,
+        (1..=6).map(|byte| ReadStep::Bytes(vec![byte])).collect(),
+    );
+    let mut buffer = [0u8; 6];
+
+    transport
+        .read_reply(&mut buffer, Duration::from_millis(500))
+        .unwrap();
+
+    assert_eq!(buffer, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(last_timeout(&record), Some(SCREEN_WRITE_TIMEOUT));
+}
+
+#[test]
+fn read_reply_into_an_empty_buffer_succeeds_and_restores_the_write_timeout() {
+    let (mut transport, record) = connected_transport();
+
+    transport
+        .read_reply(&mut [], Duration::from_millis(500))
+        .unwrap();
+
+    assert_eq!(last_timeout(&record), Some(SCREEN_WRITE_TIMEOUT));
+}
+
+#[test]
+fn write_packet_of_nothing_is_one_write_and_succeeds() {
+    let (mut transport, record) = connected_transport();
+
+    transport.write_packet(&[]).unwrap();
+
+    assert_eq!(record.lock().unwrap().writes.len(), 1);
 }

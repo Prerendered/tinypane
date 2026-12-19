@@ -3,10 +3,13 @@
 use std::sync::{Mutex, MutexGuard};
 
 use tinypane_core::engine::core_start::{CoreError, RunningCore, claim_data_folder, start_core};
+use tinypane_core::features::screen::screen_thread::ScreenHandle;
+use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
 use tinypane_core::types::engine::EngineHandle;
-use tinypane_core::types::start_options::StartOptions;
+use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
 use crate::tools::fake_platform::build_forbidden_locator;
+use crate::tools::temp_data_folder::TempDataFolder;
 
 static PANICKING_TESTS: Mutex<()> = Mutex::new(());
 
@@ -15,22 +18,58 @@ static PANICKING_TESTS: Mutex<()> = Mutex::new(());
 /// Shuts down on drop, so a failing test leaves no Engine thread and no instance lock behind.
 pub struct CoreHarness {
     running: Option<RunningCore>,
+    // Declared after the Core, so the Data folder outlives it.
+    _data_folder: Option<TempDataFolder>,
 }
 
 impl CoreHarness {
     /// Claims the Data folder of `options` and starts the Engine. The options must carry a path:
     /// the default folder is never reached from a test.
+    ///
+    /// Fails the test when the options do not choose the Simulated screen: no test may start a
+    /// Core on the real Screen.
     pub fn start(options: &StartOptions) -> Result<CoreHarness, CoreError> {
+        assert!(
+            options.is_screen_simulated,
+            "a test must not start a Core on the real Screen"
+        );
         let locator = build_forbidden_locator();
         let claimed = claim_data_folder(options, locator.as_ref())?;
-        let running = start_core(claimed)?;
+        let running = start_core(claimed, options)?;
         Ok(CoreHarness {
             running: Some(running),
+            _data_folder: None,
         })
+    }
+
+    /// A Core on the Simulated screen, with a Data folder of its own.
+    pub fn start_with_simulated_screen() -> CoreHarness {
+        let data_folder = TempDataFolder::create();
+        let options = StartOptions {
+            subcommand: Subcommand::RunCore,
+            data_folder_path: Some(data_folder.path().join("data")),
+            is_screen_simulated: true,
+        };
+        let mut harness = CoreHarness::start(&options).unwrap();
+        harness._data_folder = Some(data_folder);
+        harness
     }
 
     pub fn engine(&self) -> &EngineHandle {
         self.running.as_ref().unwrap().engine()
+    }
+
+    pub fn screen(&self) -> &ScreenHandle {
+        self.running.as_ref().unwrap().screen()
+    }
+
+    /// Fails the test when the Core has no Simulated screen.
+    pub fn simulated_screen(&self) -> &SimulatedScreen {
+        self.running
+            .as_ref()
+            .unwrap()
+            .simulated_screen()
+            .expect("the Core has no Simulated screen")
     }
 
     pub fn shut_down(mut self) -> Result<(), CoreError> {

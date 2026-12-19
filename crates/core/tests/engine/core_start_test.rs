@@ -46,7 +46,7 @@ fn run_core_and_wait(
     thread::spawn(move || {
         let locator = build_forbidden_locator();
         let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
-        let running = start_core(claimed).unwrap();
+        let running = start_core(claimed, &options).unwrap();
         before_run(running.stopper());
         let _ = sender.send(running.run());
     });
@@ -141,12 +141,9 @@ fn run_releases_the_instance_lock_when_it_returns() {
 fn running_engine_answers_get_settings_with_the_loaded_settings() {
     let temp = TempDataFolder::create();
     let locator = build_forbidden_locator();
-    let claimed = claim_data_folder(
-        &build_options(Some(temp.path().join("data"))),
-        locator.as_ref(),
-    )
-    .unwrap();
-    let running = start_core(claimed).unwrap();
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
+    let running = start_core(claimed, &options).unwrap();
 
     let settings = build_runtime().block_on(running.engine().get_settings());
 
@@ -158,12 +155,9 @@ fn running_engine_answers_get_settings_with_the_loaded_settings() {
 fn shut_down_returns_while_a_cloned_handle_is_alive_and_the_clone_then_gets_engine_stopped() {
     let temp = TempDataFolder::create();
     let locator = build_forbidden_locator();
-    let claimed = claim_data_folder(
-        &build_options(Some(temp.path().join("data"))),
-        locator.as_ref(),
-    )
-    .unwrap();
-    let running = start_core(claimed).unwrap();
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
+    let running = start_core(claimed, &options).unwrap();
     let clone = running.engine().clone();
     let (sender, receiver) = mpsc::channel();
 
@@ -189,13 +183,56 @@ fn shut_down_releases_the_instance_lock() {
     let temp = TempDataFolder::create();
     let path = temp.path().join("data");
     let locator = build_forbidden_locator();
-    let claimed = claim_data_folder(&build_options(Some(path.clone())), locator.as_ref()).unwrap();
-    let running = start_core(claimed).unwrap();
+    let options = build_options(Some(path.clone()));
+    let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
+    let running = start_core(claimed, &options).unwrap();
     running.shut_down().unwrap();
 
     let claimed_again = claim_data_folder(&build_options(Some(path)), locator.as_ref());
 
     assert!(claimed_again.is_ok());
+}
+
+fn start_simulated_core(temp: &TempDataFolder) -> tinypane_core::engine::core_start::RunningCore {
+    let locator = build_forbidden_locator();
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, locator.as_ref()).unwrap();
+    start_core(claimed, &options).unwrap()
+}
+
+#[test]
+fn a_simulated_core_has_its_simulated_screen_and_the_port_is_open_when_the_screen_is_idle() {
+    let temp = TempDataFolder::create();
+    let running = start_simulated_core(&temp);
+
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+
+    let screen = running.simulated_screen().expect("no Simulated screen");
+    assert!(screen.is_port_open());
+    running.shut_down().unwrap();
+}
+
+#[test]
+fn shut_down_closes_the_simulated_screens_port() {
+    let temp = TempDataFolder::create();
+    let running = start_simulated_core(&temp);
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+    let screen = running.simulated_screen().unwrap().clone();
+
+    running.shut_down().unwrap();
+
+    assert!(!screen.is_port_open());
+}
+
+#[test]
+fn a_running_core_prints_its_name_only_when_debugged() {
+    let temp = TempDataFolder::create();
+    let running = start_simulated_core(&temp);
+
+    let text = format!("{running:?}");
+
+    assert_eq!(text, "RunningCore { .. }");
+    running.shut_down().unwrap();
 }
 
 #[derive(Debug)]

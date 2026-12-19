@@ -12,6 +12,8 @@ message and the engine calls the next feature.
 - Start-up, settings and the log live here; background tasks start through `spawn_task`,
   so a panic in one is logged and ends nothing else.
 - `screen.rs` starts the screen thread and hands out its handle.
+- `power.rs` passes sleep and wake-up on to the screen thread and holds up the sleep for at most
+  1.8 s.
 - Threads that may not wait (the screen thread, the main thread) reach the engine through
   `EnginePoster`, which hands the message to the engine's runtime and returns at once.
 - `tray.rs` keeps the Tray icon in step with the Core.

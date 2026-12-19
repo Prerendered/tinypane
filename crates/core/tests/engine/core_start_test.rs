@@ -17,7 +17,9 @@ use tinypane_core::types::engine::{EngineMessage, EngineStopped};
 use tinypane_core::types::settings::Settings;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
+use crate::tools::core_harness::CoreHarness;
 use crate::tools::fake_platform::{RecordingLocator, build_fake_platform, build_forbidden_locator};
+use crate::tools::fake_power_events::FakePowerEvents;
 use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::log_capture::capture_logs;
 use crate::tools::temp_data_folder::TempDataFolder;
@@ -442,4 +444,88 @@ fn shut_down_without_run_works_and_the_icon_was_never_added() {
 
     assert!(result.is_ok());
     assert!(!tray_icon.is_added());
+}
+
+/// Starts a Core on the Simulated screen whose Power events the test sends.
+fn start_with_power_events(
+    temp: &TempDataFolder,
+    power_events: &FakePowerEvents,
+) -> tinypane_core::engine::core_start::RunningCore {
+    let platform = CorePlatform {
+        power_events: Box::new(power_events.clone()),
+        ..build_fake_platform(false)
+    };
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+    start_core(claimed, &options, &platform).unwrap()
+}
+
+#[test]
+fn a_started_core_is_subscribed_to_power_events_and_shut_down_ends_the_subscription() {
+    let temp = TempDataFolder::create();
+    let power_events = FakePowerEvents::default();
+    let running = start_with_power_events(&temp, &power_events);
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+    assert!(power_events.is_subscribed());
+
+    running.shut_down().unwrap();
+
+    assert!(!power_events.is_subscribed());
+}
+
+#[test]
+fn dropping_a_running_core_ends_the_subscription() {
+    let temp = TempDataFolder::create();
+    let power_events = FakePowerEvents::default();
+    let running = start_with_power_events(&temp, &power_events);
+    assert!(power_events.is_subscribed());
+
+    drop(running);
+
+    assert!(!power_events.is_subscribed());
+}
+
+#[test]
+fn a_core_whose_subscription_failed_still_starts_and_shuts_down() {
+    let temp = TempDataFolder::create();
+    let power_events = FakePowerEvents::new_failing();
+
+    let running = start_with_power_events(&temp, &power_events);
+
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+    assert!(!power_events.is_subscribed());
+    assert!(running.shut_down().is_ok());
+}
+
+/// The line the screen thread's start logs, from a Core started with `settings_json`.
+fn read_start_line_with_settings(settings_json: Option<&str>) -> String {
+    let (harness, lines) = capture_logs(|| match settings_json {
+        Some(json) => CoreHarness::start_with_settings(json),
+        None => CoreHarness::start_with_simulated_screen(),
+    });
+    drop(harness);
+    lines
+        .into_iter()
+        .find(|line| line.contains("the screen thread starts"))
+        .expect("the screen thread's start was not logged")
+}
+
+#[test]
+fn the_interval_from_the_settings_is_logged_in_minutes_when_the_screen_thread_starts() {
+    assert!(read_start_line_with_settings(Some(r#"{"recoveryRedrawMinutes": 90}"#)).contains("90"));
+    assert!(read_start_line_with_settings(None).contains("60"));
+}
+
+#[test]
+fn an_interval_of_zero_is_logged_as_off() {
+    let line = read_start_line_with_settings(Some(r#"{"recoveryRedrawMinutes": 0}"#));
+
+    assert!(line.contains("off"), "{line}");
+}
+
+#[test]
+fn an_interval_in_minutes_is_not_logged_as_off() {
+    let line = read_start_line_with_settings(Some(r#"{"recoveryRedrawMinutes": 90}"#));
+
+    assert!(!line.contains("off"), "{line}");
 }

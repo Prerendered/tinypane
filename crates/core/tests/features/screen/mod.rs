@@ -9,6 +9,7 @@ mod dark_screen_test;
 mod frame_sender_test;
 mod native_frame_test;
 mod picture_png_test;
+mod redraw_schedule_test;
 mod revision_a_driver_test;
 mod screen_connector_test;
 mod screen_search_test;

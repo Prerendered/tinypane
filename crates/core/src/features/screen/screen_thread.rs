@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 use crate::constants::screen::{SCREEN_STOP_LIMIT, SCREEN_THREAD_NAME};
+use crate::features::screen::dark_screen::turn_dark;
 use crate::features::screen::frame_sender::{LastSentFrame, send_frame};
 use crate::features::screen::native_frame::rotate_to_native;
+use crate::features::screen::redraw_schedule::RedrawSchedule;
 use crate::features::screen::revision_a_driver::RevisionADriver;
 use crate::features::screen::screen_connector::{ScreenConnector, prepare_screen};
 use crate::features::screen::screen_search::ScreenSearch;
@@ -18,11 +20,19 @@ use crate::features::screen::screen_transport::{ScreenTransport, ScreenTransport
 use crate::platform::PlugWatch;
 use crate::types::frame::{Frame, NativeFrame};
 use crate::types::screen::{
-    Brightness, FrameSendOutcome, HelloReply, PlugEvent, PlugEventHandler, ScreenStatus,
+    Brightness, DarkScreenMethod, FrameSendOutcome, HelloReply, PlugEvent, PlugEventHandler,
+    ScreenStatus,
 };
 
 const UNPLUGGED_REASON: &str = "the screen was unplugged";
 const PANIC_REASON: &str = "the screen thread panicked";
+
+/// What a sleep or a wake-up of the PC leaves; the latest replaces one not yet handled.
+#[derive(Debug, Clone, Copy)]
+enum PowerRequest {
+    Darken(DarkScreenMethod),
+    Light,
+}
 
 /// What others leave for the screen thread. Locked for a pointer swap, never during a write.
 struct Inbox {
@@ -33,6 +43,7 @@ struct Inbox {
     is_stopped: bool,
     is_search_requested: bool,
     is_unplugged: bool,
+    power_request: Option<PowerRequest>,
     /// The last status reported.
     status: ScreenStatus,
 }
@@ -103,6 +114,31 @@ impl ScreenHandle {
         self.shared.arrived.notify_one();
     }
 
+    /// The Screen goes Dark, its port is closed, and both stay so until `light_screen`. Never
+    /// waits; `wait_until_idle` tells when it is done. After `stop` it does nothing.
+    pub fn darken_screen(&self, method: DarkScreenMethod) {
+        self.leave_power_request(PowerRequest::Darken(method));
+    }
+
+    /// Connects afresh and redraws the newest Frame, also when the Screen was not Dark: Windows
+    /// does not announce every sleep. A repeat within `RESUME_MERGE_WINDOW` only looks for the
+    /// Screen if there is no connection. Never waits; after `stop` it does nothing.
+    pub fn light_screen(&self) {
+        self.leave_power_request(PowerRequest::Light);
+    }
+
+    fn leave_power_request(&self, request: PowerRequest) {
+        {
+            let mut inbox = self.shared.lock();
+            if inbox.is_stop_requested || inbox.is_stopped {
+                return;
+            }
+            inbox.is_idle = false;
+            inbox.power_request = Some(request);
+        }
+        self.shared.arrived.notify_one();
+    }
+
     fn request_stop(&self) {
         {
             let mut inbox = self.shared.lock();
@@ -119,10 +155,12 @@ pub struct ScreenThread {
 }
 
 /// The thread searches for the Screen by its USB ids with growing delays and never gives up; the
-/// callback hears of every change of status.
+/// callback hears of every change of status. `recovery_interval` is the time between two Recovery
+/// redraws, `None` for never.
 pub fn spawn_screen_thread(
     connector: Box<dyn ScreenConnector>,
     brightness: Brightness,
+    recovery_interval: Option<Duration>,
     on_status_change: impl FnMut(ScreenStatus) + Send + 'static,
 ) -> std::io::Result<ScreenThread> {
     let shared = Arc::new(Shared {
@@ -133,6 +171,7 @@ pub fn spawn_screen_thread(
             is_stopped: false,
             is_search_requested: false,
             is_unplugged: false,
+            power_request: None,
             status: ScreenStatus::Searching,
         }),
         arrived: Condvar::new(),
@@ -146,6 +185,7 @@ pub fn spawn_screen_thread(
                 &thread_shared,
                 connector,
                 brightness,
+                recovery_interval,
                 Box::new(on_status_change),
             )
         })?;
@@ -218,6 +258,7 @@ struct ThreadState {
     /// The newest Frame is not completely on the Screen.
     is_frame_unsent: bool,
     search: ScreenSearch,
+    schedule: RedrawSchedule,
     reported: Option<ScreenStatus>,
     last_logged_reason: Option<String>,
     last_reply: Option<HelloReply>,
@@ -229,6 +270,7 @@ struct Work {
     is_stop_requested: bool,
     is_search_requested: bool,
     is_unplugged: bool,
+    power_request: Option<PowerRequest>,
 }
 
 fn build_plug_handler(shared: &Arc<Shared>) -> PlugEventHandler {
@@ -250,6 +292,7 @@ fn run_screen_thread(
     shared: &Arc<Shared>,
     connector: Box<dyn ScreenConnector>,
     brightness: Brightness,
+    recovery_interval: Option<Duration>,
     on_status_change: Box<dyn FnMut(ScreenStatus) + Send>,
 ) {
     // First local, so it drops last: after the transport and the Plug watch are gone.
@@ -276,6 +319,7 @@ fn run_screen_thread(
         pixels: Vec::new(),
         is_frame_unsent: false,
         search: ScreenSearch::new(Instant::now()),
+        schedule: RedrawSchedule::new(recovery_interval),
         reported: None,
         last_logged_reason: None,
         last_reply: None,
@@ -283,6 +327,10 @@ fn run_screen_thread(
     loop {
         let work = state.wait_for_work();
         if work.is_stop_requested {
+            // A darken that came with the stop is done first; a light is dropped.
+            if let Some(PowerRequest::Darken(method)) = work.power_request {
+                let _ = catch_unwind(AssertUnwindSafe(|| state.darken(method)));
+            }
             break;
         }
         let pass = catch_unwind(AssertUnwindSafe(|| state.run_pass(work)));
@@ -297,8 +345,8 @@ fn run_screen_thread(
 }
 
 impl ThreadState {
-    /// Sleeps only while the inbox is empty and nothing is due: with a transport until something
-    /// arrives, without one until the next attempt is due.
+    /// Sleeps only while the inbox is empty and nothing is due. Dark: until something arrives.
+    /// Without a transport: until the next attempt. With one: until the Recovery redraw, if any.
     fn wait_for_work(&self) -> Work {
         let shared = &*self.shared;
         let has_transport = self.transport.is_some();
@@ -307,30 +355,39 @@ impl ThreadState {
             let has_input = inbox.is_stop_requested
                 || inbox.frame.is_some()
                 || inbox.is_search_requested
-                || inbox.is_unplugged;
+                || inbox.is_unplugged
+                || inbox.power_request.is_some();
             let now = Instant::now();
-            let is_due = if has_transport {
-                self.is_frame_unsent
+            let wake_at = if self.schedule.is_dark() {
+                None
+            } else if has_transport {
+                self.schedule.next_recovery_redraw()
             } else {
-                self.search.is_due(now)
+                Some(self.search.next_attempt_at())
             };
+            let is_due = !self.schedule.is_dark()
+                && if has_transport {
+                    self.is_frame_unsent || wake_at.is_some_and(|at| now >= at)
+                } else {
+                    self.search.is_due(now)
+                };
             if has_input || is_due {
                 break;
             }
             inbox.is_idle = true;
             shared.became_idle.notify_all();
-            inbox = if has_transport {
-                shared
+            inbox = match wake_at {
+                Some(at) => {
+                    shared
+                        .arrived
+                        .wait_timeout(inbox, at.saturating_duration_since(now))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => shared
                     .arrived
                     .wait(inbox)
-                    .unwrap_or_else(PoisonError::into_inner)
-            } else {
-                let wait = self.search.next_attempt_at().saturating_duration_since(now);
-                shared
-                    .arrived
-                    .wait_timeout(inbox, wait)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0
+                    .unwrap_or_else(PoisonError::into_inner),
             };
         }
         inbox.is_idle = false;
@@ -339,6 +396,7 @@ impl ThreadState {
             is_stop_requested: inbox.is_stop_requested,
             is_search_requested: mem::take(&mut inbox.is_search_requested),
             is_unplugged: mem::take(&mut inbox.is_unplugged),
+            power_request: inbox.power_request.take(),
         }
     }
 
@@ -349,8 +407,16 @@ impl ThreadState {
             self.has_newest = true;
             self.is_frame_unsent = true;
         }
+        match work.power_request {
+            Some(PowerRequest::Darken(method)) => self.darken(method),
+            Some(PowerRequest::Light) => self.light(),
+            None => {}
+        }
         if work.is_unplugged && self.transport.is_some() {
             self.fail(UNPLUGGED_REASON.to_owned(), ScreenStatus::Searching);
+        }
+        if self.schedule.is_dark() {
+            return;
         }
         if self.transport.is_none() {
             if work.is_search_requested {
@@ -359,8 +425,54 @@ impl ThreadState {
             if self.search.is_due(Instant::now()) {
                 self.attempt();
             }
-        } else if self.is_frame_unsent {
+            return;
+        }
+        let is_recovery_due = self
+            .schedule
+            .next_recovery_redraw()
+            .is_some_and(|at| Instant::now() >= at);
+        if self.has_newest && is_recovery_due {
+            info!("redrawing the whole picture to repair what the screen shows");
+            self.last_sent.forget();
+            self.is_frame_unsent = true;
+        }
+        if self.is_frame_unsent {
             self.send();
+        }
+    }
+
+    /// Dark and no port, until `light`. A failing command only costs a log line.
+    fn darken(&mut self, method: DarkScreenMethod) {
+        if self.schedule.is_dark() {
+            return;
+        }
+        self.schedule.record_dark();
+        if let Some(mut transport) = self.transport.take() {
+            let result = turn_dark(
+                &self.driver,
+                transport.as_mut(),
+                method,
+                &mut self.last_sent,
+                &mut self.pixels,
+            );
+            if let Err(error) = result {
+                warn!(%error, "could not make the screen dark; its port is closed anyway");
+            }
+        }
+        self.last_sent.forget();
+        self.is_frame_unsent = self.has_newest;
+    }
+
+    /// Connects afresh unless this is a repeat of a light just done.
+    fn light(&mut self) {
+        let now = Instant::now();
+        if self.schedule.take_light(now) {
+            self.transport = None;
+            self.last_sent.forget();
+            self.is_frame_unsent = self.has_newest;
+        }
+        if self.transport.is_none() {
+            self.search.restart(now);
         }
     }
 
@@ -398,6 +510,7 @@ impl ThreadState {
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
+        let is_full_redraw = self.last_sent.known().is_none();
         let shared = &*self.shared;
         let result = send_frame(
             &self.driver,
@@ -405,11 +518,17 @@ impl ThreadState {
             &mut self.last_sent,
             &self.newest,
             &mut self.pixels,
-            || shared.lock().is_stop_requested,
+            || {
+                let inbox = shared.lock();
+                inbox.is_stop_requested || inbox.power_request.is_some()
+            },
         );
         match result {
             Ok(FrameSendOutcome::Finished) => {
                 self.is_frame_unsent = false;
+                if is_full_redraw {
+                    self.schedule.record_full_redraw(Instant::now());
+                }
                 self.succeed();
             }
             Ok(FrameSendOutcome::Interrupted) => {}
@@ -420,9 +539,10 @@ impl ThreadState {
     /// A connection that works: the delays start over.
     fn succeed(&mut self) {
         self.search.restart(Instant::now());
-        self.last_logged_reason = None;
+        // A failure was logged: its end is logged too.
+        let was_failing = self.last_logged_reason.take().is_some();
         let status = self.connector.connected_status();
-        if self.reported.as_ref() != Some(&status) {
+        if was_failing || self.reported.as_ref() != Some(&status) {
             info!(reply = ?self.last_reply, "connected to the screen");
         }
         self.report(status);
@@ -441,8 +561,17 @@ impl ThreadState {
         self.report(status);
     }
 
+    /// A lost Screen is neither stored nor reported while a darken or light is pending, while
+    /// dark, or just after a light; the search goes on and the first failure later reports it.
     fn report(&mut self, status: ScreenStatus) {
         if self.reported.as_ref() == Some(&status) {
+            return;
+        }
+        let is_loss = status != self.connector.connected_status();
+        if is_loss
+            && (self.schedule.is_loss_withheld(Instant::now())
+                || self.shared.lock().power_request.is_some())
+        {
             return;
         }
         self.reported = Some(status.clone());

@@ -10,6 +10,7 @@ pub mod dark_screen;
 pub mod frame_sender;
 pub mod native_frame;
 pub mod picture_png;
+pub mod redraw_schedule;
 pub mod revision_a_driver;
 pub mod screen_connector;
 pub mod screen_driver;

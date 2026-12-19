@@ -55,6 +55,8 @@ fn is_running_with_an_admin_token() -> bool {
 fn build_command(data_folder_path: &Path) -> Command {
     let mut command = Command::new(CORE_BINARY);
     command.env(DATA_FOLDER_VARIABLE, data_folder_path);
+    // Set here, so no caller can start a Core on the real Screen by forgetting it.
+    command.env(SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE);
     command.stdin(Stdio::null());
     command
 }
@@ -145,6 +147,10 @@ fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mu
     loop {
         let log = fs::read_to_string(&log_path).unwrap_or_default();
         if log.contains("the core is running") {
+            assert!(
+                log.contains("is_screen_simulated=true"),
+                "the Core did not log that it uses the Simulated screen: {log}"
+            );
             return;
         }
         assert!(
@@ -310,9 +316,7 @@ fn build_bring_up_command(data_folder_path: &Path) -> Command {
         "this value of {SCREEN_VARIABLE} does not choose the Simulated screen"
     );
     let mut command = build_command(data_folder_path);
-    command
-        .env(SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE)
-        .arg(BRING_UP_TEST_ARGUMENT);
+    command.arg(BRING_UP_TEST_ARGUMENT);
     command
 }
 

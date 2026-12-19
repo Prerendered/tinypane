@@ -414,3 +414,30 @@ fn a_one_pixel_change_in_a_landscape_frame_is_one_tile_at_the_rotated_place() {
     let rects: Vec<DirtyRect> = calculate_dirty_rects(Some(&last), &newest).collect();
     assert_eq!(rects, vec![rect(312, 16, 8, 8)]);
 }
+
+#[test]
+fn dense_random_tile_patterns_are_covered_exactly() {
+    let mut random = Xorshift(0xD1B5_4A32_D192_ED03);
+    let base = black();
+    for round in 0..100 {
+        let mut newest = base.clone();
+        let density = 1 + round % 9;
+        for row in 0..TILE_ROWS {
+            for column in 0..TILE_COLUMNS {
+                if random.below(10) < density {
+                    fill_tile(&mut newest, column, row);
+                }
+            }
+        }
+        assert_exact_cover(&base, &newest);
+    }
+}
+
+#[test]
+fn every_tile_changed_gives_one_whole_screen_rect_and_the_last_column_alone_works() {
+    let mut newest = black();
+    for row in 0..TILE_ROWS {
+        fill_tile(&mut newest, TILE_COLUMNS - 1, row);
+    }
+    assert_eq!(changed(&newest), vec![tiles(39, 0, 1, 60)]);
+}

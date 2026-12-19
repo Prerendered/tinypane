@@ -10,7 +10,8 @@ use tinypane_core::types::start_options::{StartOptions, Subcommand};
 use crate::tools::log_capture::capture_logs;
 use crate::tools::scripted_conversation::ScriptedConversation;
 
-const SLOWEST_LINK_KB_PER_SECOND: u64 = 150;
+// Far below the 220 KB/s of the link, so a slow machine passes and a wrong unit does not.
+const SLOWEST_LINK_KB_PER_SECOND: u64 = 5;
 const FASTEST_LINK_KB_PER_SECOND: u64 = 230;
 
 /// Always the Simulated screen: the real one would open a port.

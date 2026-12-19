@@ -1,9 +1,11 @@
 // Runs a whole Core inside a test and ends it afterwards.
 
+use std::fs;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tinypane_core::constants::settings::SETTINGS_FILE_NAME;
 use tinypane_core::engine::core_start::{CoreError, RunningCore, claim_data_folder, start_core};
 use tinypane_core::features::screen::screen_thread::ScreenHandle;
 use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
@@ -13,6 +15,7 @@ use tinypane_core::types::screen::ScreenStatus;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
 use crate::tools::fake_platform::build_fake_platform;
+use crate::tools::fake_power_events::FakePowerEvents;
 use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::temp_data_folder::TempDataFolder;
 
@@ -24,6 +27,7 @@ static PANICKING_TESTS: Mutex<()> = Mutex::new(());
 pub struct CoreHarness {
     running: Option<RunningCore>,
     tray_icon: FakeTrayIcon,
+    power_events: FakePowerEvents,
     // Declared after the Core, so the Data folder outlives it.
     _data_folder: Option<TempDataFolder>,
 }
@@ -40,8 +44,10 @@ impl CoreHarness {
             "a test must not start a Core on the real Screen"
         );
         let tray_icon = FakeTrayIcon::default();
+        let power_events = FakePowerEvents::default();
         let platform = CorePlatform {
             tray_icon: Arc::new(tray_icon.clone()),
+            power_events: Box::new(power_events.clone()),
             ..build_fake_platform(false)
         };
         let claimed = claim_data_folder(options, platform.data_folder_locator.as_ref())?;
@@ -49,13 +55,29 @@ impl CoreHarness {
         Ok(CoreHarness {
             running: Some(running),
             tray_icon,
+            power_events,
             _data_folder: None,
         })
     }
 
     /// A Core on the Simulated screen, with a Data folder of its own.
     pub fn start_with_simulated_screen() -> CoreHarness {
+        CoreHarness::start_in_new_data_folder(None)
+    }
+
+    /// Like `start_with_simulated_screen`, with `settings_json` as the content of
+    /// `settings.json` before the Core reads it.
+    pub fn start_with_settings(settings_json: &str) -> CoreHarness {
+        CoreHarness::start_in_new_data_folder(Some(settings_json))
+    }
+
+    fn start_in_new_data_folder(settings_json: Option<&str>) -> CoreHarness {
         let data_folder = TempDataFolder::create();
+        if let Some(settings_json) = settings_json {
+            let folder_path = data_folder.path().join("data");
+            fs::create_dir_all(&folder_path).unwrap();
+            fs::write(folder_path.join(SETTINGS_FILE_NAME), settings_json).unwrap();
+        }
         let options = StartOptions {
             subcommand: Subcommand::RunCore,
             data_folder_path: Some(data_folder.path().join("data")),
@@ -70,6 +92,11 @@ impl CoreHarness {
     /// so the icon is never added; the views are recorded all the same.
     pub fn tray_icon(&self) -> &FakeTrayIcon {
         &self.tray_icon
+    }
+
+    /// The source of Power events the Core subscribed to; the test sends sleep and wake-up.
+    pub fn power_events(&self) -> &FakePowerEvents {
+        &self.power_events
     }
 
     pub fn engine(&self) -> &EngineHandle {

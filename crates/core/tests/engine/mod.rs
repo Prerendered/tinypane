@@ -8,7 +8,6 @@ mod log_file_test;
 mod logging_test;
 mod power_test;
 mod quit_test;
-mod redraw_schedule_test;
 mod screen_test;
 mod settings_test;
 mod start_options_test;

@@ -53,7 +53,7 @@ fn starting_the_simulated_screen_shows_the_start_frame_in_portrait() {
     let runtime = build_runtime();
     let (sender, mut receiver) = mpsc::channel(8);
     let engine_poster = EnginePoster::new(EngineHandle::new(sender), runtime.handle().clone());
-    let (thread, simulated) = start_screen(&build_options(true), engine_poster).unwrap();
+    let (thread, simulated) = start_screen(&build_options(true), engine_poster, None).unwrap();
     let simulated = simulated.expect("no Simulated screen");
 
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));

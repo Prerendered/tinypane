@@ -1,11 +1,13 @@
 // Covers the thread that holds the Screen transport: its Frame slot, its stop and its faults.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tinypane_core::constants::frame::FULL_FRAME_BYTES;
+use tinypane_core::constants::power::RESUME_MERGE_WINDOW;
 use tinypane_core::constants::screen::{
     HELLO_REPLY, SCREEN_HEIGHT, SCREEN_PRODUCT_ID, SCREEN_SEARCH_FIRST_DELAY, SCREEN_VENDOR_ID,
     SCREEN_WIDTH,
@@ -20,7 +22,7 @@ use tinypane_core::features::screen::screen_transport::{ScreenTransport, ScreenT
 use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
 use tinypane_core::types::frame::{Frame, Rgb565};
 use tinypane_core::types::layout::Orientation;
-use tinypane_core::types::screen::{Brightness, ScreenStatus};
+use tinypane_core::types::screen::{Brightness, DarkScreenMethod, ScreenStatus};
 
 use crate::tools::core_harness::lock_panicking_tests;
 use crate::tools::faulty_connector::FaultyConnector;
@@ -46,7 +48,7 @@ fn solid_frame(orientation: Orientation, value: u16) -> Frame {
 }
 
 fn start(screen: &SimulatedScreen) -> ScreenThread {
-    spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, |_| {}).unwrap()
+    spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, None, |_| {}).unwrap()
 }
 
 fn start_idle(screen: &SimulatedScreen) -> ScreenThread {
@@ -82,7 +84,7 @@ fn a_given_brightness_reaches_the_screen() {
     let screen = SimulatedScreen::new();
     let brightness = Brightness::from_percent(100).unwrap();
 
-    let thread = spawn_screen_thread(Box::new(screen.clone()), brightness, |_| {}).unwrap();
+    let thread = spawn_screen_thread(Box::new(screen.clone()), brightness, None, |_| {}).unwrap();
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
 
     assert_eq!(screen.brightness(), Some(brightness));
@@ -269,7 +271,8 @@ fn wait_until_idle_is_false_during_a_throttled_pass_and_true_after_it_for_every_
 #[test]
 fn a_write_that_never_returns_holds_up_nobody() {
     let (connector, hang) = FaultyConnector::hanging(5);
-    let thread = spawn_screen_thread(Box::new(connector), Brightness::DEFAULT, |_| {}).unwrap();
+    let thread =
+        spawn_screen_thread(Box::new(connector), Brightness::DEFAULT, None, |_| {}).unwrap();
     let handle = thread.handle().clone();
 
     handle.publish_frame(solid_frame(Orientation::Portrait, 0x1000));
@@ -323,6 +326,7 @@ fn a_panic_in_one_pass_is_survived() {
     let thread = spawn_screen_thread(
         Box::new(FaultyConnector::new(5)),
         Brightness::DEFAULT,
+        None,
         |_| {},
     )
     .unwrap();
@@ -413,6 +417,7 @@ fn a_panic_during_connect_is_survived() {
     let thread = spawn_screen_thread(
         Box::new(FaultyConnector::new(2)),
         Brightness::DEFAULT,
+        None,
         |_| {},
     )
     .unwrap();
@@ -461,13 +466,18 @@ impl StatusLog {
 
 fn start_logging(connector: impl ScreenConnector + 'static) -> (ScreenThread, Arc<StatusLog>) {
     let log = Arc::new(StatusLog::default());
-    let thread =
-        spawn_screen_thread(Box::new(connector), Brightness::DEFAULT, log.callback()).unwrap();
+    let thread = spawn_screen_thread(
+        Box::new(connector),
+        Brightness::DEFAULT,
+        None,
+        log.callback(),
+    )
+    .unwrap();
     (thread, log)
 }
 
 fn start_connector(connector: impl ScreenConnector + 'static) -> ScreenThread {
-    spawn_screen_thread(Box::new(connector), Brightness::DEFAULT, |_| {}).unwrap()
+    spawn_screen_thread(Box::new(connector), Brightness::DEFAULT, None, |_| {}).unwrap()
 }
 
 fn build_not_found() -> ScreenTransportError {
@@ -820,10 +830,15 @@ fn a_callback_that_panics_on_every_call_costs_neither_the_picture_nor_the_port()
     let screen = SimulatedScreen::new();
     let calls = Arc::new(AtomicU32::new(0));
     let counting_calls = Arc::clone(&calls);
-    let thread = spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, move |_| {
-        counting_calls.fetch_add(1, Ordering::SeqCst);
-        panic!("the callback panics");
-    })
+    let thread = spawn_screen_thread(
+        Box::new(screen.clone()),
+        Brightness::DEFAULT,
+        None,
+        move |_| {
+            counting_calls.fetch_add(1, Ordering::SeqCst);
+            panic!("the callback panics");
+        },
+    )
     .unwrap();
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
     let frame = solid_frame(Orientation::Portrait, 0x4C4C);
@@ -859,8 +874,13 @@ fn the_callback_may_publish_request_a_search_and_ask_for_the_status_without_a_de
             }
         }
     };
-    let thread =
-        spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, callback).unwrap();
+    let thread = spawn_screen_thread(
+        Box::new(screen.clone()),
+        Brightness::DEFAULT,
+        None,
+        callback,
+    )
+    .unwrap();
     assert!(handle_cell.set(thread.handle().clone()).is_ok());
     assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
 
@@ -878,4 +898,515 @@ fn the_callback_may_publish_request_a_search_and_ask_for_the_status_without_a_de
         assert_eq!(status, status_in_callback);
     }
     thread.stop();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Going Dark, being lit again and the Recovery redraw
+
+const METHODS: [DarkScreenMethod; 2] =
+    [DarkScreenMethod::BacklightOff, DarkScreenMethod::BlackFill];
+/// The colour of the Frame most of these tests draw.
+const SHOWN: u16 = 0x1234;
+
+fn start_with_interval(
+    connector: impl ScreenConnector + 'static,
+    recovery_interval: Option<Duration>,
+) -> ScreenThread {
+    spawn_screen_thread(
+        Box::new(connector),
+        Brightness::DEFAULT,
+        recovery_interval,
+        |_| {},
+    )
+    .unwrap()
+}
+
+/// A connector that hands out the Simulated screen and counts its attempts.
+fn build_counting_connector(screen: &SimulatedScreen) -> (ScriptedConnector, Arc<AtomicU32>) {
+    let source = screen.clone();
+    let connector = ScriptedConnector::new(move |_| Ok(Box::new(source.connect()?)));
+    let attempts = connector.attempts();
+    (connector, attempts)
+}
+
+/// Fails the test unless the Screen is Dark the way `method` makes it, and its port is closed.
+fn assert_is_dark(screen: &SimulatedScreen, method: DarkScreenMethod) {
+    match method {
+        DarkScreenMethod::BacklightOff => assert!(!screen.is_backlight_on(), "the backlight is on"),
+        DarkScreenMethod::BlackFill => assert!(
+            screen.picture().bytes().iter().all(|byte| *byte == 0),
+            "a pixel is not black"
+        ),
+    }
+    assert!(!screen.is_port_open(), "the port is open");
+}
+
+/// Fails the test unless the Screen is on, prepared, shows `frame` and saw no violation.
+fn assert_is_lit_with(screen: &SimulatedScreen, frame: &Frame) {
+    assert!(screen.picture() == build_native_frame(frame));
+    assert!(screen.is_backlight_on());
+    assert_eq!(screen.brightness(), Some(Brightness::DEFAULT));
+    assert!(screen.is_port_open());
+    assert_eq!(screen.protocol_violations(), 0);
+}
+
+/// A running thread on the Simulated screen that drew `frame`, with its connection attempts counted.
+fn start_showing(
+    screen: &SimulatedScreen,
+    frame: &Frame,
+    recovery_interval: Option<Duration>,
+) -> (ScreenThread, Arc<AtomicU32>) {
+    let (connector, attempts) = build_counting_connector(screen);
+    let thread = start_with_interval(connector, recovery_interval);
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    thread.handle().publish_frame(frame.clone());
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    assert_is_lit_with(screen, frame);
+    (thread, attempts)
+}
+
+#[test]
+fn a_darken_and_a_stop_at_once_in_the_middle_of_a_throttled_full_redraw_end_dark_with_the_port_closed()
+ {
+    for method in METHODS {
+        let mut has_hit_the_middle = false;
+        for _ in 0..STOP_ATTEMPTS {
+            let screen = SimulatedScreen::new();
+            let thread = start_idle(&screen);
+            screen.set_link_throttled(true);
+            thread
+                .handle()
+                .publish_frame(solid_frame(Orientation::Portrait, 0x2222));
+            wait_until(SLOW_IDLE_LIMIT, || screen.pixel_bytes_received() > 0);
+
+            thread.handle().darken_screen(method);
+            let bytes_at_darken = screen.pixel_bytes_received();
+            // The black fill must not take the 2.5 s a stop waits.
+            screen.set_link_throttled(false);
+            thread.stop();
+
+            assert_is_dark(&screen, method);
+            assert_eq!(screen.protocol_violations(), 0);
+            // Only a darken that really came in the middle proves anything.
+            if bytes_at_darken < FULL_FRAME_BYTES {
+                has_hit_the_middle = true;
+                break;
+            }
+        }
+        assert!(
+            has_hit_the_middle,
+            "{method:?}: the darken never came in the middle of the redraw in {STOP_ATTEMPTS} attempts"
+        );
+    }
+}
+
+#[test]
+fn a_second_darken_sends_nothing_and_connects_nothing() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, attempts) =
+            start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+        let handle = thread.handle().clone();
+        handle.darken_screen(method);
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_dark(&screen, method);
+        screen.reset_counters();
+        let picture_when_dark = screen.picture();
+
+        handle.darken_screen(method);
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_dark(&screen, method);
+        assert_eq!(screen.pixel_bytes_received(), 0, "{method:?}");
+        assert!(screen.picture() == picture_when_dark);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "{method:?}");
+        assert_eq!(screen.protocol_violations(), 0);
+        thread.stop();
+    }
+}
+
+#[test]
+fn a_darken_followed_by_a_light_without_a_wait_ends_lit_with_the_newest_picture() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let frame = solid_frame(Orientation::Portrait, SHOWN);
+        let (thread, _) = start_showing(&screen, &frame, None);
+        let handle = thread.handle().clone();
+
+        handle.darken_screen(method);
+        handle.light_screen();
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_lit_with(&screen, &frame);
+        thread.stop();
+    }
+}
+
+#[test]
+fn a_light_followed_by_a_darken_without_a_wait_ends_dark() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, _) = start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+        let handle = thread.handle().clone();
+
+        handle.light_screen();
+        handle.darken_screen(method);
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_dark(&screen, method);
+        thread.stop();
+    }
+}
+
+#[test]
+fn a_light_on_a_screen_that_is_not_dark_connects_afresh_and_a_repeat_inside_the_merge_window_does_not()
+ {
+    let screen = SimulatedScreen::new();
+    let frame = solid_frame(Orientation::Portrait, SHOWN);
+    let (thread, attempts) = start_showing(&screen, &frame, None);
+    let handle = thread.handle().clone();
+    screen.reset_counters();
+    let started = Instant::now();
+
+    handle.light_screen();
+
+    assert!(handle.wait_until_idle(IDLE_LIMIT));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(screen.pixel_bytes_received(), FULL_FRAME_BYTES);
+    assert_is_lit_with(&screen, &frame);
+    handle.light_screen();
+    assert!(handle.wait_until_idle(IDLE_LIMIT));
+    // Only inside the window is a repeat merged; a busy machine may have taken longer.
+    if started.elapsed() < RESUME_MERGE_WINDOW {
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(screen.pixel_bytes_received(), FULL_FRAME_BYTES);
+    }
+    assert_is_lit_with(&screen, &frame);
+    thread.stop();
+}
+
+#[test]
+fn while_dark_nothing_is_searched_not_after_a_request_and_not_by_the_timer() {
+    let screen = SimulatedScreen::new();
+    let (thread, attempts) =
+        start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+    let handle = thread.handle().clone();
+    handle.darken_screen(DarkScreenMethod::BacklightOff);
+    assert!(handle.wait_until_idle(IDLE_LIMIT));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    handle.request_search();
+    assert!(handle.wait_until_idle(IDLE_LIMIT));
+    // The only way to see that nothing happens is to give it the time the first delay needs.
+    thread::sleep(SCREEN_SEARCH_FIRST_DELAY + Duration::from_secs(1));
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_is_dark(&screen, DarkScreenMethod::BacklightOff);
+    thread.stop();
+}
+
+#[test]
+fn an_unplug_and_a_replug_while_dark_report_nothing_and_the_light_draws_one_full_redraw() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let frame = solid_frame(Orientation::Portrait, SHOWN);
+        let (thread, log) = start_logging(screen.clone());
+        let handle = thread.handle().clone();
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        handle.publish_frame(frame.clone());
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_eq!(log.list(), [ScreenStatus::Simulated]);
+        handle.darken_screen(method);
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+
+        screen.unplug();
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        screen.replug("SIM2");
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+
+        assert!(!screen.is_port_open(), "{method:?}");
+        assert_eq!(log.list(), [ScreenStatus::Simulated], "{method:?}");
+        assert_eq!(handle.screen_status(), ScreenStatus::Simulated);
+        screen.reset_counters();
+        handle.light_screen();
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_eq!(
+            screen.pixel_bytes_received(),
+            FULL_FRAME_BYTES,
+            "{method:?}"
+        );
+        assert_is_lit_with(&screen, &frame);
+        assert_eq!(log.list(), [ScreenStatus::Simulated], "{method:?}");
+        thread.stop();
+    }
+}
+
+/// Hands out a connector whose attempt 2 darkens the Screen itself, and then does what
+/// `second_attempt` decides.
+fn build_darkening_connector(
+    method: DarkScreenMethod,
+    handle_cell: &Arc<OnceLock<ScreenHandle>>,
+    second_attempt: impl Fn() -> Result<Box<dyn ScreenTransport>, ScreenTransportError> + Send + 'static,
+) -> ScriptedConnector {
+    let handle_cell = Arc::clone(handle_cell);
+    ScriptedConnector::new(move |number| {
+        // Until the test holds the handle, an attempt only fails, so a slow test thread cannot
+        // let the timer make the second attempt too early.
+        let Some(handle) = handle_cell.get().filter(|_| number > 1) else {
+            return Err(build_not_found());
+        };
+        handle.darken_screen(method);
+        second_attempt()
+    })
+}
+
+#[test]
+fn a_darken_during_an_attempt_that_connects_ends_dark_with_the_port_closed_and_no_pixel_sent() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let source = screen.clone();
+        let handle_cell: Arc<OnceLock<ScreenHandle>> = Arc::new(OnceLock::new());
+        let connector = build_darkening_connector(method, &handle_cell, move || {
+            Ok(Box::new(source.connect()?))
+        });
+        let thread = start_connector(connector);
+        let handle = thread.handle().clone();
+        assert!(handle_cell.set(handle.clone()).is_ok());
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        handle.publish_frame(solid_frame(Orientation::Portrait, SHOWN));
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert!(!screen.is_port_open());
+
+        handle.request_search();
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_dark(&screen, method);
+        if method == DarkScreenMethod::BacklightOff {
+            assert_eq!(screen.pixel_bytes_received(), 0);
+        }
+        assert_eq!(screen.protocol_violations(), 0);
+        thread.stop();
+    }
+}
+
+#[test]
+fn a_darken_during_an_attempt_that_finds_the_port_busy_reports_no_new_status() {
+    for method in METHODS {
+        let handle_cell: Arc<OnceLock<ScreenHandle>> = Arc::new(OnceLock::new());
+        let connector = build_darkening_connector(method, &handle_cell, || {
+            Err(ScreenTransportError::PortBusy {
+                port_name: "COM9".to_string(),
+            })
+        });
+        let (thread, log) = start_logging(connector);
+        let handle = thread.handle().clone();
+        assert!(handle_cell.set(handle.clone()).is_ok());
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_eq!(log.list(), [ScreenStatus::Searching]);
+
+        handle.request_search();
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_eq!(log.list(), [ScreenStatus::Searching], "{method:?}");
+        assert_eq!(handle.screen_status(), ScreenStatus::Searching);
+        thread.stop();
+    }
+}
+
+/// Wraps a working transport; the write with the chosen number tells the test that it was
+/// reached, waits for the test to let it go and then fails.
+struct FailingAfterHang {
+    inner: Box<dyn ScreenTransport>,
+    write_count: usize,
+    hanging_write: usize,
+    reached: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+    is_dropped: Arc<AtomicBool>,
+}
+
+impl ScreenTransport for FailingAfterHang {
+    fn write_packet(&mut self, bytes: &[u8]) -> Result<(), ScreenTransportError> {
+        self.write_count += 1;
+        if self.write_count == self.hanging_write {
+            let _ = self.reached.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(60));
+            return Err(ScreenTransportError::Disconnected {
+                port_name: "SIM1".to_string(),
+                source: io::Error::from(io::ErrorKind::BrokenPipe),
+            });
+        }
+        self.inner.write_packet(bytes)
+    }
+
+    fn read_reply(
+        &mut self,
+        buffer: &mut [u8],
+        timeout: Duration,
+    ) -> Result<(), ScreenTransportError> {
+        self.inner.read_reply(buffer, timeout)
+    }
+}
+
+impl Drop for FailingAfterHang {
+    fn drop(&mut self) {
+        self.is_dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_write_that_hangs_over_the_sleep_and_then_fails_reports_nothing_and_the_light_draws_the_picture()
+ {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let source = screen.clone();
+        let (reached_sender, reached_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel();
+        let is_dropped = Arc::new(AtomicBool::new(false));
+        let hanging_parts = Mutex::new(Some((
+            reached_sender,
+            release_receiver,
+            Arc::clone(&is_dropped),
+        )));
+        let connector = ScriptedConnector::new(move |_| {
+            let inner: Box<dyn ScreenTransport> = Box::new(source.connect()?);
+            match hanging_parts.lock().unwrap().take() {
+                // Write 4 is the first draw command, so the Screen never sees a half command.
+                Some((reached, release, is_dropped)) => Ok(Box::new(FailingAfterHang {
+                    inner,
+                    write_count: 0,
+                    hanging_write: 4,
+                    reached,
+                    release,
+                    is_dropped,
+                })),
+                None => Ok(inner),
+            }
+        });
+        let (thread, log) = start_logging(connector);
+        let handle = thread.handle().clone();
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        let frame = solid_frame(Orientation::Portrait, SHOWN);
+        handle.publish_frame(frame.clone());
+        reached_receiver
+            .recv_timeout(IDLE_LIMIT)
+            .expect("the write was never reached");
+
+        handle.darken_screen(method);
+        release_sender.send(()).unwrap();
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert!(is_dropped.load(Ordering::SeqCst), "{method:?}");
+        assert!(!screen.is_port_open(), "{method:?}");
+        assert_eq!(log.list(), [ScreenStatus::Connected], "{method:?}");
+        assert_eq!(handle.screen_status(), ScreenStatus::Connected);
+        handle.light_screen();
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_is_lit_with(&screen, &frame);
+        assert_eq!(log.list(), [ScreenStatus::Connected], "{method:?}");
+        thread.stop();
+    }
+}
+
+#[test]
+fn the_recovery_redraw_repeats_a_full_redraw_by_itself_and_never_more_often_than_the_interval() {
+    const INTERVAL: Duration = Duration::from_millis(300);
+    let screen = SimulatedScreen::new();
+    let thread = start_with_interval(screen.clone(), Some(INTERVAL));
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    let frame = solid_frame(Orientation::Portrait, SHOWN);
+    let started = Instant::now();
+
+    thread.handle().publish_frame(frame.clone());
+    wait_until(IDLE_LIMIT, || {
+        screen.pixel_bytes_received() >= 3 * FULL_FRAME_BYTES
+    });
+
+    let bytes = screen.pixel_bytes_received();
+    let elapsed = started.elapsed();
+    // A redraw under way counts as one.
+    let redraw_count = bytes.div_ceil(FULL_FRAME_BYTES) as u128;
+    assert!(
+        redraw_count <= elapsed.as_millis() / INTERVAL.as_millis() + 1,
+        "{redraw_count} redraws in {elapsed:?}"
+    );
+    thread.stop();
+    assert!(screen.picture() == build_native_frame(&frame));
+    assert_eq!(screen.protocol_violations(), 0);
+}
+
+#[test]
+fn without_an_interval_nothing_is_redrawn_by_itself() {
+    let screen = SimulatedScreen::new();
+    let frame = solid_frame(Orientation::Portrait, SHOWN);
+    let (thread, _) = start_showing(&screen, &frame, None);
+
+    // The only way to see that nothing happens is to give it time.
+    thread::sleep(Duration::from_secs(1));
+
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+    assert_eq!(screen.pixel_bytes_received(), FULL_FRAME_BYTES);
+    thread.stop();
+}
+
+#[test]
+fn a_short_interval_and_no_screen_do_not_make_the_thread_spin() {
+    let connector = ScriptedConnector::new(|_| Err(build_not_found()));
+    let attempts = connector.attempts();
+    let started = Instant::now();
+    let thread = start_with_interval(connector, Some(Duration::from_millis(50)));
+    assert!(thread.handle().wait_until_idle(IDLE_LIMIT));
+
+    thread::sleep(Duration::from_secs(1));
+
+    let made = attempts.load(Ordering::SeqCst);
+    // The attempts come at 0, 2 and 6 s; a busy machine that took longer may have seen more.
+    if started.elapsed() < Duration::from_secs(6) {
+        assert!(made <= 3, "{made} attempts");
+    }
+    thread.stop();
+}
+
+#[test]
+fn no_recovery_redraw_is_made_while_dark() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, attempts) = start_showing(
+            &screen,
+            &solid_frame(Orientation::Portrait, SHOWN),
+            Some(Duration::from_millis(100)),
+        );
+        let handle = thread.handle().clone();
+        handle.darken_screen(method);
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        screen.reset_counters();
+        let attempts_when_dark = attempts.load(Ordering::SeqCst);
+
+        // The only way to see that nothing happens is to give it several intervals.
+        thread::sleep(Duration::from_millis(500));
+
+        assert!(handle.wait_until_idle(IDLE_LIMIT));
+        assert_eq!(screen.pixel_bytes_received(), 0, "{method:?}");
+        assert_eq!(attempts.load(Ordering::SeqCst), attempts_when_dark);
+        assert_is_dark(&screen, method);
+        thread.stop();
+    }
+}
+
+#[test]
+fn a_darken_and_a_light_after_stop_do_not_panic_and_open_nothing() {
+    for method in METHODS {
+        let screen = SimulatedScreen::new();
+        let (thread, attempts) =
+            start_showing(&screen, &solid_frame(Orientation::Portrait, SHOWN), None);
+        let handle = thread.handle().clone();
+        thread.stop();
+        let attempts_at_stop = attempts.load(Ordering::SeqCst);
+
+        handle.darken_screen(method);
+        handle.light_screen();
+
+        assert!(handle.wait_until_idle(Duration::ZERO));
+        assert_eq!(attempts.load(Ordering::SeqCst), attempts_at_stop);
+        assert!(!screen.is_port_open());
+    }
 }

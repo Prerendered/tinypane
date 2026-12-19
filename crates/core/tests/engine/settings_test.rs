@@ -3,13 +3,16 @@
 use std::fs;
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
+use std::time::Duration;
 
 use tinypane_core::constants::data_folder::{BROKEN_FILE_SUFFIX, TEMPORARY_FILE_SUFFIX};
 use tinypane_core::constants::settings::{
-    MAX_LOGGED_SETTING_PROBLEMS, MAX_SETTINGS_BYTES, SETTINGS_FILE_NAME,
+    DEFAULT_RECOVERY_REDRAW_MINUTES, MAX_LOGGED_SETTING_PROBLEMS, MAX_RECOVERY_REDRAW_MINUTES,
+    MAX_SETTINGS_BYTES, RECOVERY_REDRAW_SETTING, SETTINGS_FILE_NAME,
 };
 use tinypane_core::engine::settings::{
-    SettingProblem, SettingsError, load_settings, parse_settings, save_settings,
+    SettingProblem, SettingsError, calculate_recovery_interval, load_settings, parse_settings,
+    save_settings,
 };
 use tinypane_core::platform::data_folder::DataFolder;
 use tinypane_core::types::settings::Settings;
@@ -370,4 +373,220 @@ fn file_of_short_unknown_keys_at_the_size_limit_logs_the_cap_plus_one_warning() 
         MAX_LOGGED_SETTING_PROBLEMS + 1,
         "a flood of refused settings must not flood the log"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Recovery redraw interval
+
+/// A settings file with the one setting set to `value_json`, which is JSON text.
+fn build_settings_text(value_json: &str) -> String {
+    format!("{{ \"{RECOVERY_REDRAW_SETTING}\": {value_json} }}")
+}
+
+/// Loads a folder holding `text` as `settings.json`; returns what was loaded, what was logged,
+/// and whether the file is still exactly `text` with no set-aside copy next to it.
+fn load_text(text: &str) -> (Settings, Vec<String>, bool) {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    fs::write(temp.path().join(SETTINGS_FILE_NAME), text).unwrap();
+
+    let (settings, lines) = capture_logs(|| load_settings(&data_folder));
+
+    let is_file_untouched = fs::read(temp.path().join(SETTINGS_FILE_NAME)).unwrap()
+        == text.as_bytes()
+        && !temp
+            .path()
+            .join(format!("{SETTINGS_FILE_NAME}{BROKEN_FILE_SUFFIX}"))
+            .exists();
+    (settings, lines, is_file_untouched)
+}
+
+#[test]
+fn the_setting_is_named_recovery_redraw_minutes_and_its_limits_are_0_to_1440_with_60_as_default() {
+    assert_eq!(RECOVERY_REDRAW_SETTING, "recoveryRedrawMinutes");
+    assert_eq!(DEFAULT_RECOVERY_REDRAW_MINUTES, 60);
+    assert_eq!(MAX_RECOVERY_REDRAW_MINUTES, 1_440);
+}
+
+#[test]
+fn a_missing_setting_gives_sixty_minutes() {
+    let (settings, problems) = parse_settings("{}").unwrap();
+
+    assert_eq!(settings.recovery_redraw_minutes, 60);
+    assert_eq!(Settings::default().recovery_redraw_minutes, 60);
+    assert!(problems.is_empty());
+}
+
+#[test]
+fn a_value_from_one_to_the_maximum_is_used_and_no_problem_is_reported() {
+    for minutes in [1, 90, MAX_RECOVERY_REDRAW_MINUTES] {
+        let (settings, problems) =
+            parse_settings(&build_settings_text(&minutes.to_string())).unwrap();
+
+        assert_eq!(settings.recovery_redraw_minutes, minutes);
+        assert!(problems.is_empty(), "{minutes}: {problems:?}");
+    }
+}
+
+#[test]
+fn the_name_in_the_file_is_the_literal_recovery_redraw_minutes() {
+    let (settings, problems) = parse_settings(r#"{ "recoveryRedrawMinutes": 90 }"#).unwrap();
+
+    assert_eq!(settings.recovery_redraw_minutes, 90);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn zero_is_valid_and_turns_the_redraw_off() {
+    let (settings, problems) = parse_settings(&build_settings_text("0")).unwrap();
+
+    assert_eq!(settings.recovery_redraw_minutes, 0);
+    assert!(problems.is_empty());
+    assert_eq!(calculate_recovery_interval(&settings), None);
+}
+
+#[test]
+fn the_interval_is_the_minutes_as_a_duration() {
+    let minutes_and_intervals = [
+        (60, Duration::from_secs(60 * 60)),
+        (1, Duration::from_secs(60)),
+        (
+            MAX_RECOVERY_REDRAW_MINUTES,
+            Duration::from_secs(24 * 60 * 60),
+        ),
+    ];
+    for (minutes, interval) in minutes_and_intervals {
+        let settings = Settings {
+            recovery_redraw_minutes: minutes,
+        };
+
+        assert_eq!(
+            calculate_recovery_interval(&settings),
+            Some(interval),
+            "{minutes}"
+        );
+    }
+    assert_eq!(
+        calculate_recovery_interval(&Settings::default()),
+        Some(Duration::from_secs(60 * 60))
+    );
+}
+
+#[test]
+fn a_value_that_is_not_a_whole_number_from_0_to_1440_gives_the_default_and_one_problem() {
+    for value_json in [
+        "-1", "60.5", "60.0", "\"60\"", "null", "1441", "true", "[60]", "1e2",
+    ] {
+        let (settings, problems) = parse_settings(&build_settings_text(value_json)).unwrap();
+
+        assert_eq!(settings.recovery_redraw_minutes, 60, "{value_json}");
+        assert_eq!(
+            problems,
+            [SettingProblem::InvalidNumber {
+                name: RECOVERY_REDRAW_SETTING,
+                max: MAX_RECOVERY_REDRAW_MINUTES,
+                default: DEFAULT_RECOVERY_REDRAW_MINUTES,
+            }],
+            "{value_json}"
+        );
+    }
+}
+
+#[test]
+fn the_problem_names_the_setting_the_allowed_numbers_and_the_default() {
+    let (_, problems) = parse_settings(&build_settings_text("1441")).unwrap();
+
+    let text = problems[0].to_string();
+
+    assert!(text.contains(RECOVERY_REDRAW_SETTING), "{text}");
+    assert!(text.contains("a whole number from 0 to 1440"), "{text}");
+    assert!(text.contains("60"), "{text}");
+}
+
+#[test]
+fn the_problem_never_shows_the_value_it_refused() {
+    let (_, problems) = parse_settings(&build_settings_text("\"secret-text-42\"")).unwrap();
+
+    assert!(
+        !problems[0].to_string().contains("secret-text-42"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn an_invalid_value_gives_the_default_one_warning_with_the_name_and_leaves_the_file_as_it_was() {
+    for value_json in ["-1", "60.5", "60.0", "\"60\"", "null", "1441"] {
+        let text = build_settings_text(value_json);
+
+        let (settings, lines, is_file_untouched) = load_text(&text);
+
+        assert_eq!(settings, Settings::default(), "{value_json}");
+        assert_eq!(count_level(&lines, "WARN"), 1, "{value_json}: {lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(RECOVERY_REDRAW_SETTING)),
+            "{value_json}: {lines:?}"
+        );
+        assert!(is_file_untouched, "{value_json}");
+    }
+}
+
+#[test]
+fn an_unknown_setting_beside_an_invalid_one_gets_its_own_problem() {
+    let text = format!("{{ \"{RECOVERY_REDRAW_SETTING}\": -1, \"mysterySetting\": 1 }}");
+
+    let (settings, lines, is_file_untouched) = load_text(&text);
+
+    assert_eq!(settings, Settings::default());
+    assert_eq!(count_level(&lines, "WARN"), 2, "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("mysterySetting")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(RECOVERY_REDRAW_SETTING))
+    );
+    assert!(is_file_untouched);
+}
+
+#[test]
+fn a_valid_value_beside_an_unknown_setting_is_kept() {
+    let text = format!("{{ \"{RECOVERY_REDRAW_SETTING}\": 90, \"mysterySetting\": 1 }}");
+
+    let (settings, lines, is_file_untouched) = load_text(&text);
+
+    assert_eq!(settings.recovery_redraw_minutes, 90);
+    assert_eq!(count_level(&lines, "WARN"), 1, "{lines:?}");
+    assert!(is_file_untouched);
+}
+
+#[test]
+fn a_valid_file_with_the_setting_is_loaded_without_a_warning() {
+    let (settings, lines, is_file_untouched) = load_text(&build_settings_text("0"));
+
+    assert_eq!(settings.recovery_redraw_minutes, 0);
+    assert_eq!(count_level(&lines, "WARN"), 0, "{lines:?}");
+    assert!(is_file_untouched);
+}
+
+#[test]
+fn saving_writes_exactly_one_name_which_is_recovery_redraw_minutes_and_loading_gives_the_same() {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    let saved = Settings {
+        recovery_redraw_minutes: 90,
+    };
+    assert_ne!(saved, Settings::default());
+
+    save_settings(&data_folder, &saved).unwrap();
+
+    let text = fs::read_to_string(temp.path().join(SETTINGS_FILE_NAME)).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&String> = value.as_object().unwrap().keys().collect();
+    assert_eq!(names, [RECOVERY_REDRAW_SETTING]);
+    assert_eq!(RECOVERY_REDRAW_SETTING, "recoveryRedrawMinutes");
+    assert_eq!(value[RECOVERY_REDRAW_SETTING], 90);
+    let (loaded, lines) = capture_logs(|| load_settings(&data_folder));
+    assert_eq!(loaded, saved);
+    assert_eq!(count_level(&lines, "WARN"), 0, "{lines:?}");
 }

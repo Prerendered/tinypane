@@ -195,7 +195,7 @@ fn a_port_that_is_busy_at_start_gets_the_picture_by_itself_when_the_other_progra
     let screen = SimulatedScreen::new();
     screen.set_port_busy(true);
     let thread: ScreenThread =
-        spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, |_| {}).unwrap();
+        spawn_screen_thread(Box::new(screen.clone()), Brightness::DEFAULT, None, |_| {}).unwrap();
     let handle = thread.handle().clone();
     handle.publish_frame(build_start_frame(Orientation::Portrait));
     assert!(handle.wait_until_idle(IDLE_LIMIT));

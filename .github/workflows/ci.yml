@@ -1,0 +1,111 @@
+# Runs the checks in scripts/check.sh as parallel jobs. A check added there is added here too.
+# caution: branch protection requires each job by name, so renaming one blocks every merge.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  # A pull request can only read caches made on main or on itself, so main has to build them.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  structure:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-structure.sh
+
+  editor:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-editor
+      - run: bun run check
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run licenses
+      - run: bun audit
+      - run: bun run build
+
+  rust-lint:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/install-editor
+      # The editor's Rust side embeds editor/dist at compile time.
+      - run: bun run build
+        working-directory: editor
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/install-editor
+      # The editor's Rust side embeds editor/dist at compile time.
+      - run: bun run build
+        working-directory: editor
+      - run: cargo test --workspace --locked
+
+  rust-dependencies:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      CARGO_DENY_VERSION: 0.22.3
+      CARGO_DENY_SHA256: 244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+      # The official cargo-deny action runs on Linux only, so the release binary is checked and used directly.
+      - name: Install cargo-deny
+        run: |
+          name="cargo-deny-$CARGO_DENY_VERSION-x86_64-pc-windows-msvc"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o cargo-deny.tar.gz "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz"
+          echo "$CARGO_DENY_SHA256 *cargo-deny.tar.gz" | sha256sum --check
+          tar -xzf cargo-deny.tar.gz
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - run: cargo deny check

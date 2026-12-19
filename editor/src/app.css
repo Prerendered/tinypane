@@ -1,6 +1,6 @@
 /* The editor's one stylesheet: Tailwind plus the design tokens every component reads.
-   Reference roles (bg-surface, text-muted), never raw values. The rationale for every token
-   is in team/design.md. Dark is the default; light swaps the role map, not the components.
+   Reference roles (bg-surface, text-muted), never raw values. Every role pair is held above
+   its contrast floor by tests/app-css.test.ts. Dark is the default; light swaps the role map, not the components.
    Dark values equal the Screen's palette, so the Preview shows the panel's own colours. */
 @import "tailwindcss";
 

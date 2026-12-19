@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// Guards the design floor: every colour-role pair in design.md stays above its contrast ratio
+// Guards the design floor: every colour-role pair stays above its contrast ratio
 // in both themes, so a token edit that breaks the floor fails here, not in review.
 
 const css = readFileSync(fileURLToPath(new URL('../src/app.css', import.meta.url)), 'utf8')
@@ -47,15 +47,18 @@ const PAIRS: [string, string, number][] = [
   ['primary-foreground', 'primary', 4.5],
   ['destructive', 'background', 4.5],
   ['destructive', 'surface', 4.5],
+  ['destructive', 'surface-raised', 4.5],
   ['destructive-foreground', 'destructive', 4.5],
   ['warning', 'background', 4.5],
   ['warning', 'surface', 4.5],
+  ['warning', 'surface-raised', 4.5],
   ['warning-foreground', 'warning', 4.5],
   ['border-strong', 'background', 3],
   ['border-strong', 'surface', 3],
   ['border-strong', 'surface-raised', 3],
   ['ring', 'background', 3],
   ['ring', 'surface', 3],
+  ['ring', 'surface-raised', 3],
 ]
 
 describe('app.css colour roles', () => {

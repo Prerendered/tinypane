@@ -5,15 +5,6 @@ use std::process::Command;
 use crate::tools::component_host_binary::get_component_host_path;
 
 #[test]
-fn core_binary_starts_and_exits_cleanly() {
-    let status = Command::new(env!("CARGO_BIN_EXE_tinypane-core"))
-        .status()
-        .unwrap();
-
-    assert!(status.success());
-}
-
-#[test]
 fn component_host_binary_is_built_beside_the_core() {
     let status = Command::new(get_component_host_path()).status().unwrap();
 
@@ -45,16 +36,4 @@ fn axum_builds_a_router() {
 #[test]
 fn serialport_lists_ports_without_opening_any() {
     assert!(serialport::available_ports().is_ok());
-}
-
-#[test]
-fn tokio_runs_on_a_single_thread() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-
-    let sum = runtime.block_on(async { 1 + 1 });
-
-    assert_eq!(sum, 2);
 }

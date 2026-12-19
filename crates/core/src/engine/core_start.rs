@@ -1,1 +1,171 @@
 // Starts the Core step by step and shuts it down again.
+
+use std::io;
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+
+use tokio::sync::{mpsc, oneshot};
+use tracing::info;
+
+use crate::constants::engine::{ENGINE_QUEUE_CAPACITY, ENGINE_THREAD_NAME};
+use crate::engine::engine_task::{Engine, run_engine};
+use crate::engine::settings::load_settings;
+use crate::engine::start_options::StartOptionsError;
+use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
+use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
+use crate::platform::{MessageLoop, MessageLoopStopper};
+use crate::types::engine::EngineHandle;
+use crate::types::start_options::StartOptions;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error(transparent)]
+    StartOptions(#[from] StartOptionsError),
+    #[error(
+        "TinyPane does not run with administrator rights; start it without \"Run as administrator\""
+    )]
+    RunsAsAdmin,
+    #[error("could not check that TinyPane runs without administrator rights")]
+    RightsUnknown { source: io::Error },
+    #[error(transparent)]
+    DataFolder(#[from] DataFolderError),
+    #[error(transparent)]
+    InstanceLock(InstanceLockError),
+    #[error("TinyPane is already running with the data folder {}", data_folder_path.display())]
+    AlreadyRunning { data_folder_path: PathBuf },
+    #[error("could not start the engine")]
+    EngineStart { source: io::Error },
+    #[error("the Windows message loop failed")]
+    MessageLoop { source: io::Error },
+    #[error("the engine stopped unexpectedly")]
+    EngineStopped,
+}
+
+/// A Data folder this Core has the Instance lock on.
+#[derive(Debug)]
+pub struct ClaimedDataFolder {
+    data_folder: DataFolder,
+    _instance_lock: InstanceLock,
+}
+
+impl ClaimedDataFolder {
+    pub fn data_folder(&self) -> &DataFolder {
+        &self.data_folder
+    }
+}
+
+/// The locator is asked only when the options name no folder.
+pub fn claim_data_folder(
+    options: &StartOptions,
+    locator: &dyn DataFolderLocator,
+) -> Result<ClaimedDataFolder, CoreError> {
+    let path = match &options.data_folder_path {
+        Some(path) => path.clone(),
+        None => locator.get_default_path()?,
+    };
+    let data_folder = DataFolder::open(&path)?;
+    let instance_lock = InstanceLock::acquire(&data_folder).map_err(|error| match error {
+        InstanceLockError::Held => CoreError::AlreadyRunning {
+            data_folder_path: data_folder.path().to_path_buf(),
+        },
+        other => CoreError::InstanceLock(other),
+    })?;
+    Ok(ClaimedDataFolder {
+        data_folder,
+        _instance_lock: instance_lock,
+    })
+}
+
+/// A started Core: the Engine thread runs, and the thread that calls `run` becomes the
+/// message loop's.
+#[derive(Debug)]
+pub struct RunningCore {
+    engine: EngineHandle,
+    engine_thread: JoinHandle<()>,
+    stop_engine: oneshot::Sender<()>,
+    message_loop: MessageLoop,
+    claimed: ClaimedDataFolder,
+}
+
+/// Call it on the thread that will call `run`.
+pub fn start_core(claimed: ClaimedDataFolder) -> Result<RunningCore, CoreError> {
+    let settings = load_settings(claimed.data_folder());
+    let message_loop = MessageLoop::new().map_err(|source| CoreError::MessageLoop { source })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|source| CoreError::EngineStart { source })?;
+    let (sender, receiver) = mpsc::channel(ENGINE_QUEUE_CAPACITY);
+    let (stop_engine, engine_stopped) = oneshot::channel();
+    let guard = StopMessageLoopOnDrop(message_loop.stopper());
+    let engine_thread = std::thread::Builder::new()
+        .name(ENGINE_THREAD_NAME.to_owned())
+        .spawn(move || {
+            let _guard = guard;
+            runtime.block_on(async {
+                tokio::select! {
+                    () = run_engine(Engine::new(settings), receiver) => {}
+                    _ = engine_stopped => {}
+                }
+            });
+        })
+        .map_err(|source| CoreError::EngineStart { source })?;
+    info!("the core is running");
+    Ok(RunningCore {
+        engine: EngineHandle::new(sender),
+        engine_thread,
+        stop_engine,
+        message_loop,
+        claimed,
+    })
+}
+
+/// However the Engine thread ends, a panic included, the main thread must not keep waiting.
+struct StopMessageLoopOnDrop(MessageLoopStopper);
+
+impl Drop for StopMessageLoopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl RunningCore {
+    pub fn engine(&self) -> &EngineHandle {
+        &self.engine
+    }
+
+    pub fn stopper(&self) -> MessageLoopStopper {
+        self.message_loop.stopper()
+    }
+
+    /// Blocks in the message loop until a stopper is used, then shuts down.
+    pub fn run(self) -> Result<(), CoreError> {
+        let loop_result = self
+            .message_loop
+            .run()
+            .map_err(|source| CoreError::MessageLoop { source });
+        let shut_down_result = self.shut_down();
+        loop_result.and(shut_down_result)
+    }
+
+    /// Works while clones of the EngineHandle still exist: the thread is told to stop, not
+    /// waited on to run dry. The lock is released last.
+    pub fn shut_down(self) -> Result<(), CoreError> {
+        let _ = self.stop_engine.send(());
+        let join_result = self.engine_thread.join();
+        drop(self.claimed);
+        join_result.map_err(|_| CoreError::EngineStopped)
+    }
+}
+
+/// The error and its sources on one line, so a terminal and a log both show it whole.
+pub fn format_exit_reason(error: &dyn std::error::Error) -> String {
+    let mut reason = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        reason.push_str(": ");
+        reason.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    reason.replace(['\r', '\n'], " ").trim().to_owned()
+}

@@ -9,3 +9,5 @@ message and the engine calls the next feature.
 - A handler never blocks or waits on I/O; slow work runs elsewhere and reports back
   with a message.
 - Not here: feature logic. A handler that grows past routing moves into its feature.
+- Start-up, settings and the log live here; background tasks start through `spawn_task`,
+  so a panic in one is logged and ends nothing else.

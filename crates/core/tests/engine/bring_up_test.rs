@@ -1,7 +1,7 @@
 // Starts the Bring-up test on the Simulated screen only; the real one is never chosen here.
 
 use tinypane_core::constants::bring_up_test::{
-    BLUE_SQUARE_STEP, RED_QUESTION, RED_STEP, SIMULATED_NOTICE,
+    BLUE_SQUARE_STEP, PIPED_INPUT_NOTICE, RED_QUESTION, RED_STEP, SIMULATED_NOTICE,
 };
 use tinypane_core::constants::screen::SIMULATED_PORT_NAME;
 use tinypane_core::engine::bring_up::start_bring_up_test;
@@ -43,6 +43,10 @@ fn find_link_speeds(transcript: &str) -> Vec<u64> {
 }
 
 fn run_first_step_then_stop() -> String {
+    run_first_step_then_stop_with_input(true)
+}
+
+fn run_first_step_then_stop_with_input(is_keyboard_input: bool) -> String {
     let mut conversation = ScriptedConversation::new(|title, prompt| {
         if prompt.contains(RED_QUESTION.text) {
             Some("1".to_owned())
@@ -53,8 +57,13 @@ fn run_first_step_then_stop() -> String {
         }
     });
 
-    let (result, _) =
-        capture_logs(|| start_bring_up_test(&build_simulated_options(), &mut conversation));
+    let (result, _) = capture_logs(|| {
+        start_bring_up_test(
+            &build_simulated_options(),
+            is_keyboard_input,
+            &mut conversation,
+        )
+    });
 
     result.unwrap();
     conversation.transcript().to_owned()
@@ -101,7 +110,7 @@ fn a_run_stopped_at_the_first_prompt_still_ends_with_the_violation_count() {
     let mut conversation = ScriptedConversation::new(|_, _| Some("q".to_owned()));
 
     let (result, _) =
-        capture_logs(|| start_bring_up_test(&build_simulated_options(), &mut conversation));
+        capture_logs(|| start_bring_up_test(&build_simulated_options(), true, &mut conversation));
 
     assert!(result.is_ok());
     assert!(
@@ -109,5 +118,47 @@ fn a_run_stopped_at_the_first_prompt_still_ends_with_the_violation_count() {
             .transcript()
             .trim_end()
             .ends_with("Protocol violations: 0")
+    );
+}
+
+#[test]
+fn piped_input_gets_the_notice_before_anything_else_and_the_run_still_reports() {
+    let transcript = run_first_step_then_stop_with_input(false);
+
+    assert_eq!(
+        transcript.lines().next(),
+        Some(PIPED_INPUT_NOTICE),
+        "{transcript}"
+    );
+    assert_eq!(
+        transcript.matches(PIPED_INPUT_NOTICE).count(),
+        1,
+        "{transcript}"
+    );
+    assert!(transcript.contains(SIMULATED_NOTICE), "{transcript}");
+    assert!(
+        transcript.trim_end().ends_with("Protocol violations: 0"),
+        "{transcript}"
+    );
+}
+
+#[test]
+fn keyboard_input_gets_no_piped_input_notice() {
+    let transcript = run_first_step_then_stop_with_input(true);
+
+    assert!(!transcript.contains(PIPED_INPUT_NOTICE), "{transcript}");
+}
+
+#[test]
+fn the_piped_input_notice_is_one_line_naming_powershell_and_windows_terminal() {
+    assert!(!PIPED_INPUT_NOTICE.trim().is_empty());
+    assert!(!PIPED_INPUT_NOTICE.contains('\n'), "{PIPED_INPUT_NOTICE}");
+    assert!(
+        PIPED_INPUT_NOTICE.contains("PowerShell"),
+        "{PIPED_INPUT_NOTICE}"
+    );
+    assert!(
+        PIPED_INPUT_NOTICE.contains("Windows Terminal"),
+        "{PIPED_INPUT_NOTICE}"
     );
 }

@@ -7,10 +7,9 @@ use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
-use crate::constants::power::RECOVERY_REDRAW_UNIT;
 use crate::constants::settings::{
-    DEFAULT_RECOVERY_REDRAW_MINUTES, MAX_LOGGED_SETTING_PROBLEMS, MAX_RECOVERY_REDRAW_MINUTES,
-    MAX_SETTINGS_BYTES, RECOVERY_REDRAW_SETTING, SETTINGS_FILE_NAME,
+    DEFAULT_RECOVERY_REDRAW_MINUTES, MAX_LOGGED_SETTING_NAME_CHARS, MAX_LOGGED_SETTING_PROBLEMS,
+    MAX_RECOVERY_REDRAW_MINUTES, MAX_SETTINGS_BYTES, RECOVERY_REDRAW_SETTING, SETTINGS_FILE_NAME,
 };
 use crate::platform::data_folder::{DataFolder, DataFolderError};
 use crate::types::engine::{EngineHandle, EngineMessage, EngineStopped};
@@ -34,7 +33,11 @@ impl fmt::Display for SettingProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             // Debug form: the name comes from a file, and a line break must not forge a log line.
-            SettingProblem::Unknown { name } => write!(formatter, "unknown setting {name:?}"),
+            SettingProblem::Unknown { name } => {
+                let shown: String = name.chars().take(MAX_LOGGED_SETTING_NAME_CHARS).collect();
+                let cut = if shown.len() < name.len() { "..." } else { "" };
+                write!(formatter, "unknown setting {shown:?}{cut}")
+            }
             SettingProblem::InvalidNumber { name, max, default } => write!(
                 formatter,
                 "{name} must be a whole number from 0 to {max}; using {default}"
@@ -142,7 +145,7 @@ pub fn parse_settings(text: &str) -> Result<(Settings, Vec<SettingProblem>), Set
 /// The time between two Recovery redraws; `None` when the user turned them off.
 pub fn calculate_recovery_interval(settings: &Settings) -> Option<Duration> {
     (settings.recovery_redraw_minutes > 0)
-        .then(|| RECOVERY_REDRAW_UNIT * settings.recovery_redraw_minutes)
+        .then(|| Duration::from_mins(u64::from(settings.recovery_redraw_minutes)))
 }
 
 /// Never call it with Settings from a start that could not read the file, or the user's choices

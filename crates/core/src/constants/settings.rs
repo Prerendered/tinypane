@@ -9,6 +9,9 @@ pub const MAX_SETTINGS_BYTES: usize = 65_536;
 /// Plenty to find a typo; more would let one bad file push everything else out of the log.
 pub const MAX_LOGGED_SETTING_PROBLEMS: usize = 10;
 
+/// A name from the file is cut to this many characters in the log; a file may hold a huge one.
+pub const MAX_LOGGED_SETTING_NAME_CHARS: usize = 64;
+
 /// The setting's name in the file: minutes between two Recovery redraws, 0 for off.
 pub const RECOVERY_REDRAW_SETTING: &str = "recoveryRedrawMinutes";
 

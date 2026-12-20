@@ -7,6 +7,7 @@ use std::time::Duration;
 use tinypane_core::constants::bring_up_test::BRING_UP_TEST_ARGUMENT;
 use tinypane_core::constants::data_folder::DATA_FOLDER_VARIABLE;
 use tinypane_core::constants::screen::{SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE};
+use tinypane_core::constants::start_options::MAX_LOGGED_ARGUMENT_CHARACTERS;
 use tinypane_core::engine::core_start::format_exit_reason;
 use tinypane_core::engine::start_options::{StartOptionsError, parse_start_options};
 use tinypane_core::features::screen::simulated_screen_control::ScreenActionError;
@@ -38,6 +39,7 @@ fn no_arguments_run_the_core_in_the_default_data_folder() {
             data_folder_path: None,
             is_screen_simulated: false,
             simulated_screen_actions: Vec::new(),
+            ignored_screen_value: None,
         }
     );
 }
@@ -175,6 +177,7 @@ fn the_bring_up_test_argument_starts_the_bring_up_test() {
             data_folder_path: None,
             is_screen_simulated: false,
             simulated_screen_actions: Vec::new(),
+            ignored_screen_value: None,
         }
     );
 }
@@ -433,4 +436,102 @@ fn the_at_argument_and_the_data_folder_variable_work_together() {
             action: SimulatedScreenAction::StopCore,
         }]
     );
+}
+
+fn get_ignored_screen_value(value: Option<OsString>) -> Option<String> {
+    parse_start_options(Vec::<OsString>::new(), |name| {
+        if name == SCREEN_VARIABLE {
+            value.clone()
+        } else {
+            None
+        }
+    })
+    .unwrap()
+    .ignored_screen_value
+}
+
+#[test]
+fn a_screen_variable_that_is_unset_empty_or_simulated_ignores_nothing() {
+    assert_eq!(get_ignored_screen_value(None), None);
+    assert_eq!(get_ignored_screen_value(Some(OsString::from(""))), None);
+    assert_eq!(
+        get_ignored_screen_value(Some(OsString::from(SIMULATED_SCREEN_VALUE))),
+        None
+    );
+}
+
+#[test]
+fn a_near_miss_of_the_screen_variable_is_kept_as_the_ignored_value() {
+    for value in [
+        "Simulated",
+        "SIMULATED",
+        " simulated",
+        "simulated ",
+        "sim",
+        "real",
+        "1",
+    ] {
+        assert_eq!(
+            get_ignored_screen_value(Some(OsString::from(value))),
+            Some(value.to_string()),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_near_miss_still_means_the_real_screen() {
+    let options = parse_start_options(
+        Vec::<OsString>::new(),
+        get_variables_of_screen(Some("Simulated")),
+    )
+    .unwrap();
+
+    assert!(!options.is_screen_simulated);
+    assert_eq!(options.ignored_screen_value.as_deref(), Some("Simulated"));
+}
+
+#[test]
+fn an_ignored_value_is_cut_to_the_length_of_a_logged_argument() {
+    let long = "x".repeat(500);
+
+    let ignored = get_ignored_screen_value(Some(OsString::from(&long))).unwrap();
+
+    assert_eq!(ignored, "x".repeat(MAX_LOGGED_ARGUMENT_CHARACTERS));
+}
+
+#[test]
+fn an_ignored_value_holds_no_control_character() {
+    let ignored =
+        get_ignored_screen_value(Some(OsString::from("simulated\r\nFAKE LINE\u{1b}[2J"))).unwrap();
+
+    assert!(ignored.chars().all(|character| !character.is_control()));
+    assert!(ignored.starts_with("simulated??FAKE LINE"));
+}
+
+#[cfg(windows)]
+#[test]
+fn an_ignored_value_that_is_not_unicode_gives_its_lossy_text() {
+    use std::os::windows::ffi::OsStringExt;
+
+    let value = OsString::from_wide(&[0x0073, 0xD800, 0x0073]);
+
+    let ignored = get_ignored_screen_value(Some(value)).unwrap();
+
+    assert_eq!(ignored, "s\u{FFFD}s");
+}
+
+#[test]
+fn the_at_argument_is_still_refused_for_a_near_miss() {
+    let result = parse_start_options(
+        to_arguments(&["--at", "1", "unplug"]),
+        get_variables_of_screen(Some("simulated ")),
+    );
+
+    assert!(matches!(
+        result,
+        Err(StartOptionsError::ScreenAction(
+            ScreenActionError::RealScreen
+        ))
+    ));
 }

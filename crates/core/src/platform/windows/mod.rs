@@ -1,6 +1,7 @@
 // The Windows side of every interface in platform/.
 
 pub mod data_folder;
+pub mod dll_search;
 pub mod message_loop;
 pub mod parent_console;
 pub mod plug_watch;

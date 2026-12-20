@@ -28,8 +28,13 @@ pub fn parse_start_options(
     let data_folder_path = get_variable(DATA_FOLDER_VARIABLE)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let is_screen_simulated =
-        get_variable(SCREEN_VARIABLE).is_some_and(|value| value == SIMULATED_SCREEN_VALUE);
+    let screen_value = get_variable(SCREEN_VARIABLE);
+    let is_screen_simulated = screen_value
+        .as_ref()
+        .is_some_and(|value| value == SIMULATED_SCREEN_VALUE);
+    let ignored_screen_value = screen_value
+        .filter(|value| !value.is_empty() && value != SIMULATED_SCREEN_VALUE)
+        .map(|value| make_printable(&value.to_string_lossy()));
     let mut simulated_screen_actions = Vec::new();
     let subcommand = match arguments.next() {
         None => Subcommand::RunCore,
@@ -59,6 +64,7 @@ pub fn parse_start_options(
         data_folder_path,
         is_screen_simulated,
         simulated_screen_actions,
+        ignored_screen_value,
     })
 }
 

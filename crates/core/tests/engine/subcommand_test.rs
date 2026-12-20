@@ -13,6 +13,7 @@ fn build_options(temp: &TempDataFolder) -> StartOptions {
         data_folder_path: Some(temp.path().join("data")),
         is_screen_simulated: true,
         simulated_screen_actions: Vec::new(),
+        ignored_screen_value: None,
     }
 }
 
@@ -45,6 +46,7 @@ fn admin_token_is_refused_before_the_default_data_folder_is_looked_up() {
         data_folder_path: None,
         is_screen_simulated: true,
         simulated_screen_actions: Vec::new(),
+        ignored_screen_value: None,
     };
 
     // The fake locator fails the test when asked, so reaching it would fail this one.
@@ -60,6 +62,7 @@ fn build_bring_up_options() -> StartOptions {
         data_folder_path: None,
         is_screen_simulated: true,
         simulated_screen_actions: Vec::new(),
+        ignored_screen_value: None,
     }
 }
 

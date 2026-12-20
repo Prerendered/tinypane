@@ -138,3 +138,93 @@ fn a_port_name_of_a_thousand_characters_with_line_breaks_gives_one_short_line() 
     }
     assert_eq!(view.icon, TrayIconVariant::Problem);
 }
+
+const DROPPED_MARKS: [char; 14] = [
+    '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}',
+];
+
+#[test]
+fn every_direction_mark_and_separator_is_dropped() {
+    for mark in DROPPED_MARKS {
+        let name = format!("CO{mark}M9");
+
+        assert_eq!(format_tray_name(&name), "COM9", "U+{:04X}", mark as u32);
+    }
+}
+
+#[test]
+fn the_whole_range_of_embeddings_and_isolates_is_dropped() {
+    for code in (0x202A..=0x202E).chain(0x2066..=0x2069) {
+        let mark = char::from_u32(code).unwrap();
+
+        assert_eq!(format_tray_name(&format!("a{mark}b")), "ab", "U+{code:04X}");
+    }
+}
+
+#[test]
+fn the_neighbours_of_the_dropped_ranges_stay() {
+    for code in [
+        0x061B, 0x061D, 0x200D, 0x2010, 0x2027, 0x202F, 0x2030, 0x2065, 0x206A,
+    ] {
+        let kept = char::from_u32(code).unwrap();
+        let name = format!("a{kept}b");
+
+        assert_eq!(format_tray_name(&name), name, "U+{code:04X}");
+    }
+}
+
+#[test]
+fn the_zero_width_joiner_stays_in_an_emoji_sequence() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+
+    assert_eq!(format_tray_name(family), family);
+}
+
+#[test]
+fn arabic_hebrew_chinese_and_emoji_letters_stay() {
+    let name = "منفذ שער 端口 \u{1F600}";
+
+    assert_eq!(format_tray_name(name), name);
+}
+
+#[test]
+fn a_name_of_only_marks_gives_an_empty_string() {
+    let name: String = DROPPED_MARKS.iter().collect();
+
+    assert_eq!(format_tray_name(&name), "");
+}
+
+#[test]
+fn marks_are_dropped_before_the_length_is_counted() {
+    let name = format!(
+        "{}\u{202E}\u{2066}\u{2028}{}",
+        "a".repeat(20),
+        "b".repeat(20)
+    );
+
+    assert_eq!(
+        format_tray_name(&name),
+        format!("{}{}", "a".repeat(20), "b".repeat(20))
+    );
+}
+
+#[test]
+fn a_long_name_with_marks_is_cut_by_its_visible_characters() {
+    let name = format!("{}\u{202E}", "a\u{200F}".repeat(41));
+
+    assert_eq!(format_tray_name(&name), format!("{}…", "a".repeat(39)));
+}
+
+#[test]
+fn a_busy_port_name_with_a_right_to_left_override_gives_a_plain_tray_text() {
+    let view = view_of(busy("CO\u{202E}M9\u{2028}"));
+
+    assert_eq!(view.tooltip, "TinyPane — COM9 is in use by another program");
+    assert_eq!(
+        view.menu[0],
+        TrayMenuItem::StatusLine {
+            label: view.tooltip.clone()
+        }
+    );
+}

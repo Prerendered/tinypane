@@ -199,3 +199,178 @@ fn rename_broken_file_of_a_missing_file_is_an_error() {
 
     assert!(matches!(result, Err(DataFolderError::Io { .. })));
 }
+
+// File names that are not one plain name must be refused before anything is touched.
+
+const REFUSED_NAMES: &[&str] = &[
+    "",
+    ".",
+    "..",
+    "../outside.json",
+    "..\\outside.json",
+    "sub/state.json",
+    "sub\\state.json",
+    "/state.json",
+    "\\state.json",
+    "C:state.json",
+    "C:\\state.json",
+    "C:/state.json",
+    "\\\\server\\share\\state.json",
+    "//server/share/state.json",
+    "state.json:stream",
+    "state.json::$DATA",
+    "state\0.json",
+    "state\n.json",
+    "state\u{1}.json",
+    "state\u{7f}.json",
+];
+
+fn assert_invalid_file_name<T: std::fmt::Debug>(result: Result<T, DataFolderError>, name: &str) {
+    match result {
+        Err(error) => {
+            let text = format!("{error:?} / {error}");
+            assert!(
+                text.contains("InvalidFileName"),
+                "{name:?} was refused for the wrong reason: {text}"
+            );
+        }
+        Ok(value) => panic!("{name:?} was accepted: {value:?}"),
+    }
+}
+
+/// A data folder inside a parent folder of the test's own, with a file beside it that an escape would reach.
+fn data_folder_with_a_neighbour() -> (TempDataFolder, DataFolder) {
+    let parent = TempDataFolder::create();
+    let data_folder = DataFolder::open(&parent.path().join("data")).unwrap();
+    fs::write(parent.path().join("outside.json"), b"neighbour").unwrap();
+    (parent, data_folder)
+}
+
+#[test]
+fn read_file_refuses_every_name_that_is_not_one_plain_name() {
+    let (parent, data_folder) = data_folder_with_a_neighbour();
+    fs::write(data_folder.path().join("state.json"), b"inside").unwrap();
+
+    for name in REFUSED_NAMES {
+        assert_invalid_file_name(data_folder.read_file(name, 100), name);
+    }
+
+    assert_eq!(
+        fs::read(parent.path().join("outside.json")).unwrap(),
+        b"neighbour"
+    );
+}
+
+#[test]
+fn read_file_does_not_hand_over_a_file_outside_the_data_folder() {
+    let (_parent, data_folder) = data_folder_with_a_neighbour();
+
+    let result = data_folder.read_file("../outside.json", 100);
+
+    assert_invalid_file_name(result, "../outside.json");
+}
+
+#[test]
+fn read_file_refuses_a_missing_file_with_a_bad_name_instead_of_giving_none() {
+    let (_parent, data_folder) = data_folder_with_a_neighbour();
+
+    let result = data_folder.read_file("..\\missing.json", 100);
+
+    assert_invalid_file_name(result, "..\\missing.json");
+}
+
+#[test]
+fn write_file_refuses_every_name_that_is_not_one_plain_name_and_touches_nothing() {
+    let (parent, data_folder) = data_folder_with_a_neighbour();
+
+    for name in REFUSED_NAMES {
+        assert_invalid_file_name(data_folder.write_file(name, b"new"), name);
+    }
+
+    assert_eq!(fs::read_dir(data_folder.path()).unwrap().count(), 0);
+    let mut beside: Vec<_> = fs::read_dir(parent.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    beside.sort();
+    assert_eq!(beside, ["data", "outside.json"]);
+    assert_eq!(
+        fs::read(parent.path().join("outside.json")).unwrap(),
+        b"neighbour"
+    );
+}
+
+#[test]
+fn write_file_does_not_replace_a_file_outside_the_data_folder() {
+    let (parent, data_folder) = data_folder_with_a_neighbour();
+
+    let result = data_folder.write_file("../outside.json", b"overwritten");
+
+    assert_invalid_file_name(result, "../outside.json");
+    assert_eq!(
+        fs::read(parent.path().join("outside.json")).unwrap(),
+        b"neighbour"
+    );
+}
+
+#[test]
+fn write_file_with_a_stream_name_does_not_create_the_file() {
+    let (_parent, data_folder) = data_folder_with_a_neighbour();
+
+    let result = data_folder.write_file("state.json:stream", b"hidden");
+
+    assert_invalid_file_name(result, "state.json:stream");
+    assert!(!data_folder.path().join("state.json").exists());
+}
+
+#[test]
+fn rename_broken_file_refuses_every_name_that_is_not_one_plain_name_and_moves_nothing() {
+    let (parent, data_folder) = data_folder_with_a_neighbour();
+    fs::write(data_folder.path().join("state.json"), b"inside").unwrap();
+
+    for name in REFUSED_NAMES {
+        assert_invalid_file_name(data_folder.rename_broken_file(name), name);
+    }
+
+    assert_eq!(
+        fs::read(data_folder.path().join("state.json")).unwrap(),
+        b"inside"
+    );
+    assert_eq!(fs::read_dir(data_folder.path()).unwrap().count(), 1);
+    assert_eq!(
+        fs::read(parent.path().join("outside.json")).unwrap(),
+        b"neighbour"
+    );
+}
+
+#[test]
+fn rename_broken_file_does_not_move_a_file_outside_the_data_folder() {
+    let (parent, data_folder) = data_folder_with_a_neighbour();
+
+    let result = data_folder.rename_broken_file("../outside.json");
+
+    assert_invalid_file_name(result, "../outside.json");
+    assert!(parent.path().join("outside.json").exists());
+    assert!(
+        !parent
+            .path()
+            .join(format!("outside.json{BROKEN_FILE_SUFFIX}"))
+            .exists()
+    );
+}
+
+#[test]
+fn plain_names_in_use_still_work_through_all_three_functions() {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+
+    for name in ["settings.json", "core.lock", "state.json", "a b.json", "x"] {
+        data_folder.write_file(name, b"ok").unwrap();
+        assert_eq!(
+            data_folder.read_file(name, 10).unwrap(),
+            Some(b"ok".to_vec())
+        );
+        let moved = data_folder.rename_broken_file(name).unwrap();
+        assert_eq!(fs::read(moved).unwrap(), b"ok");
+    }
+}

@@ -169,6 +169,27 @@ fn a_suspend_with_no_screen_connected_logs_one_info_and_no_warning() {
 }
 
 #[test]
+fn a_resume_log_line_says_the_light_was_requested_and_not_that_the_screen_is_lit() {
+    let screen = SimulatedScreen::new();
+    let frame = solid_frame(0x3333);
+    let thread = start_showing(&screen, &frame);
+    let handle = thread.handle().clone();
+    handle_power_event(&handle, PowerEvent::Suspending);
+    assert!(handle.wait_until_idle(IDLE_LIMIT));
+
+    let ((), lines) = capture_logs(|| handle_power_event(&handle, PowerEvent::Resumed));
+
+    let info: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("INFO"))
+        .collect();
+    assert_eq!(info.len(), 1, "{lines:?}");
+    assert!(info[0].contains("requested"), "{lines:?}");
+    assert!(!info[0].contains("lit again"), "{lines:?}");
+    thread.stop();
+}
+
+#[test]
 fn a_resume_logs_one_info_asks_for_the_light_and_the_screen_is_drawn_when_it_is_there() {
     let screen = SimulatedScreen::new();
     let frame = solid_frame(0x3333);

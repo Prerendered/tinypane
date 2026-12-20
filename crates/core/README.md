@@ -21,6 +21,7 @@ in the data folder.
 
 `settings.json` in the data folder is read at start. `recoveryRedrawMinutes` is the time between
 two redraws of the whole picture: 1 to 1440, 0 turns it off, 60 when missing.
+A value that is not a whole number in that range is replaced by 60 and logged.
 
 The exe opens the real Screen unless `TINYPANE_SCREEN=simulated` is set; `bash scripts/dev.sh core`
 sets it.

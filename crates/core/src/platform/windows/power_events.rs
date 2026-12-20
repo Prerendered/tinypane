@@ -56,7 +56,11 @@ impl PowerEvents for WindowsPowerEvents {
             )
         };
         if code != ERROR_SUCCESS {
-            // Nothing was registered; the leaked pair stays unused.
+            // Nothing was registered: the handler is taken out; the leaked pair stays unused.
+            context
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             return Err(io::Error::from_raw_os_error(code.0 as i32));
         }
         Ok(Box::new(WindowsPowerSubscription {

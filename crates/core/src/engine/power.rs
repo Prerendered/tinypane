@@ -39,7 +39,7 @@ pub fn handle_power_event(screen: &ScreenHandle, event: PowerEvent) {
         }
         PowerEvent::Resumed => {
             screen.light_screen();
-            info!("the PC woke up; the screen is lit again");
+            info!("the PC woke up; the light of the screen was requested");
         }
     }
 }

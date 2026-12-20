@@ -39,6 +39,7 @@ fn build_options(data_folder_path: Option<PathBuf>) -> StartOptions {
         data_folder_path,
         is_screen_simulated: true,
         simulated_screen_actions: Vec::new(),
+        ignored_screen_value: None,
     }
 }
 

@@ -21,6 +21,7 @@ fn build_simulated_options() -> StartOptions {
         data_folder_path: None,
         is_screen_simulated: true,
         simulated_screen_actions: Vec::new(),
+        ignored_screen_value: None,
     }
 }
 

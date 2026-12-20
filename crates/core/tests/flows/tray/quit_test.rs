@@ -340,11 +340,14 @@ fn two_quits_in_the_middle_of_a_full_redraw_both_return_with_the_port_closed() {
             assert!(!screen.is_port_open(), "the menu's Quit returned too early");
         })
     };
+    // The first Quit ends the message loop and the loop's end takes the icon away: a second one
+    // that starts after it reaches the icon as a late message, never as one to an icon that is there.
+    wait_until(|| harness.tray_icon().closed_menu_count() >= 1);
     let from_windows = {
         let tray_icon = harness.tray_icon().clone();
         let screen = screen.clone();
         thread::spawn(move || {
-            tray_icon.request_quit(QuitReason::SessionEnd);
+            tray_icon.request_quit_after_removal(QuitReason::SessionEnd);
             assert!(!screen.is_port_open(), "Windows' Quit returned too early");
         })
     };

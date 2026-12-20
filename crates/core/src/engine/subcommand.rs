@@ -40,14 +40,15 @@ pub fn run_subcommand(options: &StartOptions, platform: &CorePlatform) -> Result
             if IS_WINDOWLESS_BUILD {
                 return Err(CoreError::BringUpTestNeedsConsole);
             }
+            let is_keyboard_input = io::stdin().is_terminal();
             let mut conversation = ConsoleConversation::new(
                 BufReader::new(io::stdin()),
                 io::stdout(),
                 ANSWER_WAIT_LIMIT,
-                io::stdin().is_terminal(),
+                is_keyboard_input,
             )
             .map_err(|source| BringUpTestError::Conversation { source })?;
-            start_bring_up_test(options, &mut conversation)
+            start_bring_up_test(options, is_keyboard_input, &mut conversation)
         }
     }
 }

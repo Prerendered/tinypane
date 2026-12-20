@@ -1,6 +1,6 @@
 // Starts the Bring-up test on the real or the Simulated screen.
 
-use crate::constants::bring_up_test::SIMULATED_NOTICE;
+use crate::constants::bring_up_test::{PIPED_INPUT_NOTICE, SIMULATED_NOTICE};
 use crate::constants::screen::SIMULATED_PORT_NAME;
 use crate::engine::core_start::CoreError;
 use crate::features::screen::bring_up_conversation::BringUpConversation;
@@ -14,8 +14,14 @@ use crate::types::start_options::StartOptions;
 /// Opens a real port only when `options.is_screen_simulated` is false.
 pub fn start_bring_up_test(
     options: &StartOptions,
+    is_keyboard_input: bool,
     conversation: &mut dyn BringUpConversation,
 ) -> Result<(), CoreError> {
+    if !is_keyboard_input {
+        conversation
+            .tell(PIPED_INPUT_NOTICE)
+            .map_err(|source| BringUpTestError::Conversation { source })?;
+    }
     if options.is_screen_simulated {
         conversation
             .tell(SIMULATED_NOTICE)

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::constants::data_folder::{BROKEN_FILE_SUFFIX, TEMPORARY_FILE_SUFFIX};
 
@@ -19,6 +19,8 @@ pub enum DataFolderError {
     Io { path: PathBuf, source: io::Error },
     #[error("{path} is larger than {max_bytes} bytes")]
     TooLarge { path: PathBuf, max_bytes: usize },
+    #[error("{file_name:?} is not one plain file name")]
+    InvalidFileName { file_name: String },
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ impl DataFolder {
         file_name: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, DataFolderError> {
+        check_file_name(file_name)?;
         let file_path = self.path.join(file_name);
         let file = match File::open(&file_path) {
             Ok(file) => file,
@@ -72,6 +75,7 @@ impl DataFolder {
     /// Writes a temporary file beside the target and renames it over, so a crash leaves the
     /// old file or the new one, never half of one. On error the old file is untouched.
     pub fn write_file(&self, file_name: &str, bytes: &[u8]) -> Result<(), DataFolderError> {
+        check_file_name(file_name)?;
         let file_path = self.path.join(file_name);
         let temporary_path = self
             .path
@@ -87,6 +91,7 @@ impl DataFolder {
 
     /// Moves an unreadable file aside, replacing an earlier `.broken` one.
     pub fn rename_broken_file(&self, file_name: &str) -> Result<PathBuf, DataFolderError> {
+        check_file_name(file_name)?;
         let file_path = self.path.join(file_name);
         let broken_path = self.path.join(format!("{file_name}{BROKEN_FILE_SUFFIX}"));
         fs::rename(&file_path, &broken_path).map_err(|source| io_error(&file_path, source))?;
@@ -104,5 +109,22 @@ fn io_error(path: &Path, source: io::Error) -> DataFolderError {
     DataFolderError::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+/// One normal path component, the same on every OS: no separator, drive, stream or control character.
+fn check_file_name(file_name: &str) -> Result<(), DataFolderError> {
+    let mut components = Path::new(file_name).components();
+    let is_plain = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !file_name.contains(['/', '\\', ':'])
+        && !file_name.chars().any(char::is_control);
+    if is_plain {
+        Ok(())
+    } else {
+        Err(DataFolderError::InvalidFileName {
+            file_name: file_name.to_owned(),
+        })
     }
 }

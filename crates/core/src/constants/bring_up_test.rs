@@ -539,6 +539,9 @@ pub const REPEAT_KEY: &str = "r";
 /// The first line of every run.
 pub const RUN_TITLE: &str = "TinyPane Bring-up test";
 
+/// Told first of all when the input is not a keyboard.
+pub const PIPED_INPUT_NOTICE: &str = "The input is not a keyboard, so it is taken line by line and early keys can answer a later question. Use PowerShell or Windows Terminal for a real Screen.";
+
 /// Told first on the Simulated screen, so nobody mistakes the answers for real ones.
 pub const SIMULATED_NOTICE: &str =
     "This is the Simulated screen. The answers say nothing about a real one.";

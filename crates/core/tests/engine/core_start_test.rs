@@ -9,17 +9,24 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use tinypane_core::constants::quit::QUIT_DEADLINE;
+use tinypane_core::constants::screen::DARK_SCREEN_METHOD;
 use tinypane_core::engine::core_start::{
-    CoreError, claim_data_folder, format_exit_reason, start_core,
+    CoreError, claim_data_folder, format_exit_reason, start_core, start_core_with_quit_deadline,
 };
-use tinypane_core::platform::CorePlatform;
+use tinypane_core::engine::quit::QuitRequester;
+use tinypane_core::features::screen::screen_thread::ScreenHandle;
+use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
+use tinypane_core::platform::{CorePlatform, MessageLoopStopper};
 use tinypane_core::types::engine::{EngineMessage, EngineStopped};
+use tinypane_core::types::screen::DarkScreenMethod;
 use tinypane_core::types::settings::Settings;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
 use crate::tools::core_harness::CoreHarness;
 use crate::tools::fake_platform::{RecordingLocator, build_fake_platform, build_forbidden_locator};
 use crate::tools::fake_power_events::FakePowerEvents;
+use crate::tools::fake_process_exit::FakeProcessExit;
 use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::log_capture::capture_logs;
 use crate::tools::temp_data_folder::TempDataFolder;
@@ -528,4 +535,153 @@ fn an_interval_in_minutes_is_not_logged_as_off() {
     let line = read_start_line_with_settings(Some(r#"{"recoveryRedrawMinutes": 90}"#));
 
     assert!(!line.contains("off"), "{line}");
+}
+
+// Quit
+
+/// Fails the test unless the Screen is Dark the way the Core makes it and its port is closed.
+fn assert_is_dark(screen: &SimulatedScreen) {
+    match DARK_SCREEN_METHOD {
+        DarkScreenMethod::BacklightOff => assert!(!screen.is_backlight_on(), "the backlight is on"),
+        DarkScreenMethod::BlackFill => assert!(
+            screen.picture().bytes().iter().all(|byte| *byte == 0),
+            "a pixel is not black"
+        ),
+    }
+    assert!(!screen.is_port_open(), "the port is open");
+}
+
+#[test]
+fn start_core_gives_a_quit_three_seconds_and_a_longer_limit_can_be_given() {
+    let temp = TempDataFolder::create();
+    let running = start_simulated_core(&temp);
+    assert_eq!(running.quit_requester().time_left(), QUIT_DEADLINE);
+    running.shut_down().unwrap();
+
+    let options = build_options(Some(temp.path().join("data")));
+    let platform = build_fake_platform(false);
+    let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+    let running =
+        start_core_with_quit_deadline(claimed, &options, &platform, Duration::from_secs(7))
+            .unwrap();
+
+    assert_eq!(running.quit_requester().time_left(), Duration::from_secs(7));
+    running.shut_down().unwrap();
+}
+
+#[test]
+fn shut_down_alone_leaves_the_screen_dark_with_the_port_closed_and_ends_no_process() {
+    let temp = TempDataFolder::create();
+    let process_exit = FakeProcessExit::default();
+    let platform = CorePlatform {
+        process_exit: Arc::new(process_exit.clone()),
+        ..build_fake_platform(false)
+    };
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+    let running = start_core(claimed, &options, &platform).unwrap();
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+    let screen = running.simulated_screen().unwrap().clone();
+
+    running.shut_down().unwrap();
+
+    assert_is_dark(&screen);
+    assert!(process_exit.exits().is_empty());
+}
+
+/// What a test needs of a Core that runs on a thread of its own.
+struct CoreOnAThread {
+    stopper: MessageLoopStopper,
+    quit_requester: QuitRequester,
+    screen: ScreenHandle,
+    simulated_screen: SimulatedScreen,
+    tray_icon: FakeTrayIcon,
+    process_exit: FakeProcessExit,
+    ended: mpsc::Receiver<Result<(), CoreError>>,
+}
+
+/// Starts the Core and calls `run` on a thread of its own; returns when the Screen is idle.
+fn run_on_a_thread(data_folder_path: &Path) -> CoreOnAThread {
+    let tray_icon = FakeTrayIcon::default();
+    let process_exit = FakeProcessExit::default();
+    let platform = CorePlatform {
+        tray_icon: Arc::new(tray_icon.clone()),
+        process_exit: Arc::new(process_exit.clone()),
+        ..build_fake_platform(false)
+    };
+    let options = build_options(Some(data_folder_path.to_path_buf()));
+    let (handles_sender, handles_receiver) = mpsc::channel();
+    let (ended_sender, ended) = mpsc::channel();
+    thread::spawn(move || {
+        let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+        let running = start_core(claimed, &options, &platform).unwrap();
+        let _ = handles_sender.send((
+            running.stopper(),
+            running.quit_requester().clone(),
+            running.screen().clone(),
+            running.simulated_screen().unwrap().clone(),
+        ));
+        let _ = ended_sender.send(running.run());
+    });
+    let (stopper, quit_requester, screen, simulated_screen) = handles_receiver
+        .recv_timeout(WAIT_LIMIT)
+        .expect("the Core did not start in time");
+    assert!(screen.wait_until_idle(WAIT_LIMIT));
+    CoreOnAThread {
+        stopper,
+        quit_requester,
+        screen,
+        simulated_screen,
+        tray_icon,
+        process_exit,
+        ended,
+    }
+}
+
+/// Fails the test unless `run` ended well, the way a Quit ends: Dark, port closed, icon gone,
+/// no forced exit, and the lock free at once.
+fn assert_ended_like_a_quit(core: &CoreOnAThread, data_folder_path: &Path) {
+    let result = core
+        .ended
+        .recv_timeout(WAIT_LIMIT)
+        .expect("run did not return in time");
+    assert!(result.is_ok(), "{result:?}");
+    assert_is_dark(&core.simulated_screen);
+    assert!(!core.tray_icon.is_added());
+    assert!(core.process_exit.exits().is_empty());
+    let locator = build_forbidden_locator();
+    let claimed = claim_data_folder(
+        &build_options(Some(data_folder_path.to_path_buf())),
+        locator.as_ref(),
+    );
+    assert!(claimed.is_ok());
+}
+
+#[test]
+fn a_run_ended_by_the_stopper_quits_like_a_menu_quit() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    let core = run_on_a_thread(&path);
+    core.tray_icon.wait_until_added();
+
+    core.stopper.stop();
+
+    assert_ended_like_a_quit(&core, &path);
+    assert!(core.screen.wait_until_idle(WAIT_LIMIT));
+}
+
+#[test]
+fn ending_the_message_loop_from_another_thread_ends_a_run_the_same_way() {
+    let temp = TempDataFolder::create();
+    let path = temp.path().join("data");
+    let core = run_on_a_thread(&path);
+    core.tray_icon.wait_until_added();
+    let requester = core.quit_requester.clone();
+
+    thread::spawn(move || requester.end_message_loop())
+        .join()
+        .unwrap();
+
+    assert_ended_like_a_quit(&core, &path);
+    assert!(core.tray_icon.closed_menu_count() >= 1);
 }

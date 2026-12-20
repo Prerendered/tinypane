@@ -1,11 +1,11 @@
 // Turns the state of the Core into what the Tray icon shows, as plain data.
 
 use crate::constants::tray::{
-    MAX_TRAY_NAME_CHARS, STATUS_PORT_BUSY_SUFFIX, STATUS_PREFIX, STATUS_RUNNING, STATUS_SEARCHING,
-    STATUS_SIMULATED,
+    MAX_TRAY_NAME_CHARS, QUIT_LABEL, STATUS_PORT_BUSY_SUFFIX, STATUS_PREFIX, STATUS_RUNNING,
+    STATUS_SEARCHING, STATUS_SIMULATED,
 };
 use crate::types::screen::ScreenStatus;
-use crate::types::tray::{TrayIconVariant, TrayMenuItem, TrayState, TrayView};
+use crate::types::tray::{TrayAction, TrayIconVariant, TrayMenuItem, TrayState, TrayView};
 
 /// The tooltip and the status line carry the same text, so a user sees one story either way.
 pub fn build_tray_view(state: &TrayState) -> TrayView {
@@ -32,9 +32,15 @@ pub fn build_tray_view(state: &TrayState) -> TrayView {
     };
     TrayView {
         icon,
-        menu: vec![TrayMenuItem::StatusLine {
-            label: text.clone(),
-        }],
+        menu: vec![
+            TrayMenuItem::StatusLine {
+                label: text.clone(),
+            },
+            TrayMenuItem::Action {
+                label: QUIT_LABEL.to_owned(),
+                action: TrayAction::Quit,
+            },
+        ],
         tooltip: text,
     }
 }

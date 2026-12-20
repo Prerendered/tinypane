@@ -139,9 +139,12 @@ impl ScreenHandle {
         self.shared.arrived.notify_one();
     }
 
-    fn request_stop(&self) {
+    fn request_stop(&self, darken_method: Option<DarkScreenMethod>) {
         {
             let mut inbox = self.shared.lock();
+            if let Some(method) = darken_method {
+                inbox.power_request = Some(PowerRequest::Darken(method));
+            }
             inbox.is_stop_requested = true;
             inbox.is_idle = false;
         }
@@ -209,19 +212,35 @@ impl ScreenThread {
     }
 
     fn stop_thread(&mut self) {
+        self.stop_within(None, SCREEN_STOP_LIMIT);
+    }
+
+    /// Finishes the command in flight, makes the Screen Dark, closes the port and joins the
+    /// thread. The darken and the stop are left in one lock of the inbox, so no `light_screen`
+    /// can come between them.
+    ///
+    /// `true`: the thread ended, so the port is closed. `false`: given up after `limit`; the
+    /// thread then ends by itself when its stuck call returns.
+    pub fn darken_and_stop(mut self, method: DarkScreenMethod, limit: Duration) -> bool {
+        self.stop_within(Some(method), limit)
+    }
+
+    fn stop_within(&mut self, method: Option<DarkScreenMethod>, limit: Duration) -> bool {
         let Some(join_handle) = self.join_handle.take() else {
-            return;
+            return true;
         };
-        self.handle.request_stop();
+        self.handle.request_stop(method);
         let shared = &self.handle.shared;
         let (_inbox, result) = shared
             .became_idle
-            .wait_timeout_while(shared.lock(), SCREEN_STOP_LIMIT, |inbox| !inbox.is_stopped)
+            .wait_timeout_while(shared.lock(), limit, |inbox| !inbox.is_stopped)
             .unwrap_or_else(PoisonError::into_inner);
         if result.timed_out() {
             warn!("the screen thread did not stop in time; the port may still be open");
+            false
         } else {
             let _ = join_handle.join();
+            true
         }
     }
 }

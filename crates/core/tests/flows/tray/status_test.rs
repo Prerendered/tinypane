@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tinypane_core::types::engine::EngineMessage;
 use tinypane_core::types::screen::ScreenStatus;
-use tinypane_core::types::tray::{TrayIconVariant, TrayMenuItem};
+use tinypane_core::types::tray::{TrayAction, TrayIconVariant, TrayMenuItem};
 
 use crate::tools::core_harness::CoreHarness;
 
@@ -13,6 +13,19 @@ const IDLE_LIMIT: Duration = Duration::from_secs(30);
 
 const SIMULATED_TEXT: &str = "TinyPane — running on a simulated screen";
 const SEARCHING_TEXT: &str = "TinyPane — searching for the screen";
+
+/// What every menu is: the status line, then Quit.
+fn build_menu(status_text: &str) -> [TrayMenuItem; 2] {
+    [
+        TrayMenuItem::StatusLine {
+            label: status_text.to_string(),
+        },
+        TrayMenuItem::Action {
+            label: "Quit TinyPane".to_string(),
+            action: TrayAction::Quit,
+        },
+    ]
+}
 
 fn build_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -37,12 +50,7 @@ fn the_status_line_and_the_tooltip_show_the_screen_status() {
         .wait_for_view(|view| view.tooltip == SIMULATED_TEXT);
 
     assert_eq!(view.icon, TrayIconVariant::Normal);
-    assert_eq!(
-        view.menu,
-        [TrayMenuItem::StatusLine {
-            label: SIMULATED_TEXT.to_string()
-        }]
-    );
+    assert_eq!(view.menu, build_menu(SIMULATED_TEXT));
 }
 
 #[test]
@@ -74,12 +82,7 @@ fn a_busy_port_switches_to_the_problem_icon_and_back() {
         .tray_icon()
         .wait_for_view(|view| view.tooltip == busy_text);
     assert_eq!(view.icon, TrayIconVariant::Problem);
-    assert_eq!(
-        view.menu,
-        [TrayMenuItem::StatusLine {
-            label: busy_text.to_string()
-        }]
-    );
+    assert_eq!(view.menu, build_menu(busy_text));
     screen.set_port_busy(false);
     harness.screen().request_search();
     let view = harness
@@ -99,12 +102,7 @@ fn a_screen_that_is_not_found_shows_the_problem_icon_and_replugging_it_clears_it
         .tray_icon()
         .wait_for_view(|view| view.tooltip == SEARCHING_TEXT);
     assert_eq!(view.icon, TrayIconVariant::Problem);
-    assert_eq!(
-        view.menu,
-        [TrayMenuItem::StatusLine {
-            label: SEARCHING_TEXT.to_string()
-        }]
-    );
+    assert_eq!(view.menu, build_menu(SEARCHING_TEXT));
     screen.replug("SIM2");
     let view = harness
         .tray_icon()
@@ -128,10 +126,5 @@ fn a_connected_screen_shows_running() {
         .wait_for_view(|view| view.tooltip == "TinyPane — running");
 
     assert_eq!(view.icon, TrayIconVariant::Normal);
-    assert_eq!(
-        view.menu,
-        [TrayMenuItem::StatusLine {
-            label: "TinyPane — running".to_string()
-        }]
-    );
+    assert_eq!(view.menu, build_menu("TinyPane — running"));
 }

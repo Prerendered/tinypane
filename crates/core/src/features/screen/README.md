@@ -20,3 +20,6 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
 - `redraw_schedule.rs` holds every decision on going Dark, being lit and the Recovery redraw.
   While Dark the port is closed and nothing is drawn, searched or reported; `light_screen` is the
   only way out.
+- `ScreenThread::darken_and_stop` makes the Screen Dark and stops the thread in one request, so a
+  late wake-up cannot light it again. The Simulated screen can hang its writes, as a Screen
+  that takes nothing more does.

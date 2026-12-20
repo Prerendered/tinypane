@@ -2,7 +2,7 @@
 
 use tinypane_core::features::tray::menu_model::{build_tray_view, format_tray_name};
 use tinypane_core::types::screen::ScreenStatus;
-use tinypane_core::types::tray::{TrayIconVariant, TrayMenuItem, TrayState};
+use tinypane_core::types::tray::{TrayAction, TrayIconVariant, TrayMenuItem, TrayState};
 
 fn view_of(status: ScreenStatus) -> tinypane_core::types::tray::TrayView {
     build_tray_view(&TrayState {
@@ -50,7 +50,7 @@ fn every_screen_status_has_its_icon_and_text() {
 }
 
 #[test]
-fn the_menu_is_one_status_line_with_the_tooltips_text_and_no_action() {
+fn the_menu_is_the_status_line_with_the_tooltips_text_and_then_quit_for_every_status() {
     for status in [
         ScreenStatus::Connected,
         ScreenStatus::Simulated,
@@ -61,9 +61,15 @@ fn the_menu_is_one_status_line_with_the_tooltips_text_and_no_action() {
 
         assert_eq!(
             view.menu,
-            [TrayMenuItem::StatusLine {
-                label: view.tooltip.clone()
-            }],
+            [
+                TrayMenuItem::StatusLine {
+                    label: view.tooltip.clone()
+                },
+                TrayMenuItem::Action {
+                    label: "Quit TinyPane".to_string(),
+                    action: TrayAction::Quit
+                }
+            ],
             "{status:?}"
         );
     }

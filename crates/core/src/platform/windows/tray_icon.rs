@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -25,25 +25,27 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR,
-    MF_GRAYED, MF_STRING, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
-    SM_MENUDROPALIGNMENT, SetForegroundWindow, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WM_CLOSE, WM_CONTEXTMENU,
-    WM_NULL, WNDCLASSEXW, WS_OVERLAPPED,
+    DestroyIcon, DestroyMenu, DestroyWindow, ENDSESSION_CLOSEAPP, EndMenu, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, HICON, HMENU, LR_DEFAULTCOLOR, MF_GRAYED, MF_STRING,
+    PostMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT,
+    SetForegroundWindow, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOW_EX_STYLE, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
 use crate::constants::tray::{
-    ICON_EVENT_MESSAGE, ICON_FORMAT_VERSION, NEW_VIEW_MESSAGE, TASKBAR_CREATED_MESSAGE,
-    TRAY_ICON_ID, TRAY_WINDOW_CLASS,
+    CLOSE_MENU_MESSAGE, ICON_EVENT_MESSAGE, ICON_FORMAT_VERSION, NEW_VIEW_MESSAGE,
+    TASKBAR_CREATED_MESSAGE, TRAY_ICON_ID, TRAY_WINDOW_CLASS,
 };
-use crate::platform::tray_icon::{TrayIcon, build_tooltip, escape_menu_label};
+use crate::platform::tray_icon::{PendingView, TrayIcon, build_tooltip, escape_menu_label};
 use crate::platform::tray_icon_image::{build_icon_resource, draw_tray_icon};
-use crate::types::tray::{TrayAction, TrayMenuItem, TrayView};
+use crate::types::quit::QuitReason;
+use crate::types::tray::{MenuPosition, TrayAction, TrayMenuItem, TrayView};
 
 /// The newest view and, once added, the window as a number: an `HWND` is not `Send`.
 struct Slot {
-    view: Option<TrayView>,
+    view: PendingView,
     window: Option<usize>,
 }
 
@@ -58,7 +60,7 @@ impl WindowsTrayIcon {
     pub fn new() -> WindowsTrayIcon {
         WindowsTrayIcon {
             slot: Arc::new(Mutex::new(Slot {
-                view: None,
+                view: PendingView::default(),
                 window: None,
             })),
         }
@@ -80,6 +82,31 @@ fn window_from_number(number: usize) -> HWND {
     HWND(number as *mut c_void)
 }
 
+/// One message per view that waits, however many came: the queue never fills with them. Called
+/// under the slot's lock.
+fn announce_view(slot: &mut Slot) {
+    let Some(window) = slot.window else {
+        return;
+    };
+    if !slot.view.start_announcement() {
+        return;
+    }
+    // SAFETY: `remove` takes the number out of the slot under this lock before it destroys the
+    // window, so a number found here is a window of this program. The call returns without
+    // waiting; a failed post is undone, so the next view is announced.
+    let posted = unsafe {
+        PostMessageW(
+            Some(window_from_number(window)),
+            NEW_VIEW_MESSAGE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+    };
+    if posted.is_err() {
+        slot.view.cancel_announcement();
+    }
+}
+
 /// Everything the window procedure needs; reached through a clone of the `Rc`, so a call that
 /// ends the window while another is running leaves nothing dangling.
 struct WindowState {
@@ -87,9 +114,14 @@ struct WindowState {
     slot: Arc<Mutex<Slot>>,
     taskbar_created_message: u32,
     on_action: Box<dyn Fn(TrayAction) + Send>,
+    on_quit_request: Box<dyn Fn(QuitReason) + Send>,
     current_view: RefCell<Option<TrayView>>,
     is_version_set: Cell<bool>,
     is_menu_open: Cell<bool>,
+    /// A run of refused clicks was already logged.
+    is_foreground_refusal_logged: Cell<bool>,
+    /// A run of refused icon versions was already logged.
+    is_version_refusal_logged: Cell<bool>,
     has_failed: Cell<bool>,
 }
 
@@ -148,23 +180,15 @@ enum PlaceFailure {
 impl TrayIcon for WindowsTrayIcon {
     fn show(&self, view: TrayView) {
         let mut slot = lock_slot(&self.slot);
-        slot.view = Some(view);
-        if let Some(window) = slot.window {
-            // SAFETY: `remove` takes the number out of the slot under this lock before it
-            // destroys the window, so a number found here is a window of this program. The call
-            // returns without waiting; a failed post leaves the view in the slot for the next one.
-            let _ = unsafe {
-                PostMessageW(
-                    Some(window_from_number(window)),
-                    NEW_VIEW_MESSAGE,
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            };
-        }
+        slot.view.put(view);
+        announce_view(&mut slot);
     }
 
-    fn add(&self, on_action: Box<dyn Fn(TrayAction) + Send>) -> io::Result<()> {
+    fn add(
+        &self,
+        on_action: Box<dyn Fn(TrayAction) + Send>,
+        on_quit_request: Box<dyn Fn(QuitReason) + Send>,
+    ) -> io::Result<()> {
         if get_window_state().is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -221,9 +245,12 @@ impl TrayIcon for WindowsTrayIcon {
             slot: Arc::clone(&self.slot),
             taskbar_created_message,
             on_action,
+            on_quit_request,
             current_view: RefCell::new(None),
             is_version_set: Cell::new(false),
             is_menu_open: Cell::new(false),
+            is_foreground_refusal_logged: Cell::new(false),
+            is_version_refusal_logged: Cell::new(false),
             has_failed: Cell::new(false),
         });
         let is_stored = WINDOW_STATE
@@ -242,11 +269,24 @@ impl TrayIcon for WindowsTrayIcon {
         }
         let mut slot = lock_slot(&self.slot);
         slot.window = Some(window.0 as usize);
-        if slot.view.is_some() {
-            // SAFETY: as in `show`: the number was just stored under this lock.
-            let _ = unsafe { PostMessageW(Some(window), NEW_VIEW_MESSAGE, WPARAM(0), LPARAM(0)) };
-        }
+        announce_view(&mut slot);
         Ok(())
+    }
+
+    fn close_menu(&self) {
+        let slot = lock_slot(&self.slot);
+        if let Some(window) = slot.window {
+            // SAFETY: as in `announce_view`: a number in the slot is a window of this program,
+            // because `remove` takes it out under this lock before it destroys the window.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(window_from_number(window)),
+                    CLOSE_MENU_MESSAGE,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
     }
 
     fn remove(&self) {
@@ -303,13 +343,25 @@ fn handle_window_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPA
         state.is_version_set.set(false);
         place_icon(&state);
         LRESULT(0)
-    } else if message == WM_CLOSE {
-        // The default would destroy the window and leave the icon dead while the Core runs on.
+    } else if message == CLOSE_MENU_MESSAGE {
+        end_menu();
+        LRESULT(0)
+    } else if let Some(reason) = parse_quit_request(message, wparam.0, lparam.0) {
+        // The sequence may run inside the menu's own loop, which has to end first.
+        end_menu();
+        (state.on_quit_request)(reason);
+        LRESULT(0)
+    } else if message == WM_ENDSESSION || message == WM_CLOSE {
+        // A cancelled sign-out needs nothing. The default for a close would destroy the window and
+        // leave the icon dead while the Core runs on.
         LRESULT(0)
     } else if message == ICON_EVENT_MESSAGE {
-        handle_icon_event(&state, wparam, lparam);
+        if let Some(position) = parse_icon_event(state.is_version_set.get(), wparam.0, lparam.0) {
+            open_menu(&state, position);
+        }
         LRESULT(0)
     } else {
+        // `WM_QUERYENDSESSION` too: the default answers yes to a sign-out at once.
         run_default_procedure(window, message, wparam, lparam)
     }
 }
@@ -319,16 +371,51 @@ fn run_default_procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-fn handle_icon_event(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
-    // The cast keeps the low 16 bits, where Windows puts the event.
-    let event = u32::from(lparam.0 as u16);
-    if event != WM_CONTEXTMENU && event != NIN_SELECT && event != (NIN_SELECT | NINF_KEY) {
-        return;
+/// Closes the menu this thread has open; an error only says there is none.
+fn end_menu() {
+    // SAFETY: no pointers are passed.
+    let _ = unsafe { EndMenu() };
+}
+
+/// What a window message asks the Core to do. Only the end of a session counts: a sign-out, a
+/// shutdown or an installer. `WM_CLOSE`, `WM_COMMAND` and the Core's own messages mean nothing,
+/// because any program can post them.
+pub fn parse_quit_request(message: u32, wparam: usize, lparam: isize) -> Option<QuitReason> {
+    if message != WM_ENDSESSION || wparam == 0 {
+        return None;
     }
-    // Two signed 16-bit numbers: the second monitor can lie left of or above the first.
-    let x = i32::from(wparam.0 as i16);
-    let y = i32::from((wparam.0 >> u16::BITS) as i16);
-    open_menu(state, x, y);
+    // The cast keeps the low 32 bits, where the flags are.
+    if (lparam as u32) & ENDSESSION_CLOSEAPP != 0 {
+        Some(QuitReason::Installer)
+    } else {
+        Some(QuitReason::SessionEnd)
+    }
+}
+
+/// Where a click on the icon opens the menu, if it is one that does. With the version set, Windows
+/// puts the event in the low word of `lparam` and the point in `wparam`; before, `wparam` is the
+/// icon's id and `lparam` the mouse message.
+pub fn parse_icon_event(
+    is_version_set: bool,
+    wparam: usize,
+    lparam: isize,
+) -> Option<MenuPosition> {
+    if is_version_set {
+        // The cast keeps the low 16 bits, where Windows puts the event.
+        let event = u32::from(lparam as u16);
+        if event != WM_CONTEXTMENU && event != NIN_SELECT && event != (NIN_SELECT | NINF_KEY) {
+            return None;
+        }
+        // Two signed 16-bit numbers: the second monitor can lie left of or above the first.
+        let x = i32::from(wparam as i16);
+        let y = i32::from((wparam >> u16::BITS) as i16);
+        Some(MenuPosition::At { x, y })
+    } else {
+        let is_click = [WM_RBUTTONUP, WM_LBUTTONUP, WM_CONTEXTMENU]
+            .iter()
+            .any(|&click| lparam == click as isize);
+        (wparam == TRAY_ICON_ID as usize && is_click).then_some(MenuPosition::AtPointer)
+    }
 }
 
 /// Changes the icon, and adds it if Windows does not know it: one path for the first add, a status
@@ -390,10 +477,16 @@ fn try_place_icon(state: &WindowState, view: &TrayView) -> Result<(), PlaceFailu
     if !state.is_version_set.get() {
         let mut version_data = build_icon_data(state.window);
         version_data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        if !notify(NIM_SETVERSION, &version_data) {
-            return Err(PlaceFailure::NotifyRefused);
+        if notify(NIM_SETVERSION, &version_data) {
+            state.is_version_set.set(true);
+            state.is_version_refusal_logged.set(false);
+        } else if !state.is_version_refusal_logged.replace(true) {
+            // The icon is shown all the same, and clicks are read in the older format. Tried
+            // again with the next placing.
+            warn!(
+                "Windows refused the tray icon's click format; the icon is shown and the older format is read"
+            );
         }
-        state.is_version_set.set(true);
     }
     Ok(())
 }
@@ -404,13 +497,36 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
 }
 
 /// Opens the menu of the current view at a point and passes the chosen action on.
-fn open_menu(state: &WindowState, x: i32, y: i32) {
+fn open_menu(state: &WindowState, position: MenuPosition) {
     if state.is_menu_open.replace(true) {
         return;
     }
     let _mark = MenuOpenMark(&state.is_menu_open);
     let Some(view) = state.current_view.borrow().clone() else {
         return;
+    };
+    // SAFETY: no pointers are passed; without the foreground the menu stays open on a click elsewhere.
+    let _ = unsafe { SetForegroundWindow(state.window) };
+    // SAFETY: no pointers are passed.
+    if unsafe { GetForegroundWindow() } != state.window {
+        // A click that a program forged gets no menu: it would hold the loop in the menu.
+        if !state.is_foreground_refusal_logged.replace(true) {
+            info!("a click on the tray icon was ignored: the window could not come to the front");
+        }
+        return;
+    }
+    state.is_foreground_refusal_logged.set(false);
+    let (x, y) = match position {
+        MenuPosition::At { x, y } => (x, y),
+        MenuPosition::AtPointer => {
+            let mut point = POINT::default();
+            // SAFETY: `point` is a valid out pointer.
+            if let Err(error) = unsafe { GetCursorPos(&raw mut point) } {
+                warn!(%error, "the mouse pointer cannot be found; the tray icon's menu is not opened");
+                return;
+            }
+            (point.x, point.y)
+        }
     };
     // SAFETY: no pointers are passed.
     let menu = match unsafe { CreatePopupMenu() } {
@@ -431,8 +547,6 @@ fn open_menu(state: &WindowState, x: i32, y: i32) {
             warn!(%error, "an entry of the tray icon's menu cannot be added");
         }
     }
-    // SAFETY: no pointers are passed; without the foreground the menu stays open on a click elsewhere.
-    let _ = unsafe { SetForegroundWindow(state.window) };
     // SAFETY: no pointers are passed.
     let alignment = if unsafe { GetSystemMetrics(SM_MENUDROPALIGNMENT) } == 0 {
         TPM_LEFTALIGN

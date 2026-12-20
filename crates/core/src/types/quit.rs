@@ -8,6 +8,4 @@ pub enum QuitReason {
     SessionEnd,
     /// An installer needs the Core's files.
     Installer,
-    /// Another program asked the Core's window to close.
-    CloseMessage,
 }

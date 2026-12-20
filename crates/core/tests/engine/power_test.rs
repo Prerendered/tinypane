@@ -261,6 +261,7 @@ fn a_settings_file_that_cannot_be_read_is_never_replaced_by_a_sleep_a_wake_up_or
         subcommand: Subcommand::RunCore,
         data_folder_path: Some(data_path.clone()),
         is_screen_simulated: true,
+        simulated_screen_actions: Vec::new(),
     };
     let harness = CoreHarness::start(&options).unwrap();
     assert!(harness.screen().wait_until_idle(IDLE_LIMIT));

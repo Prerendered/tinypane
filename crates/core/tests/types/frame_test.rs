@@ -64,16 +64,66 @@ fn rgb_read_back_is_exact_for_black_and_white() {
     assert_eq!(Rgb565::from_rgb(255, 255, 255).to_rgb(), [255, 255, 255]);
 }
 
+fn expand_with_bit_replication(word: u16) -> [u8; 3] {
+    let red = (word >> 11) as u8;
+    let green = ((word >> 5) & 0x3F) as u8;
+    let blue = (word & 0x1F) as u8;
+    [
+        (red << 3) | (red >> 2),
+        (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2),
+    ]
+}
+
 #[test]
-fn rgb_read_back_converts_to_the_same_pixel() {
-    for red in (0..=255u8).step_by(5) {
-        for green in (0..=255u8).step_by(7) {
-            for blue in (0..=255u8).step_by(11) {
-                let pixel = Rgb565::from_rgb(red, green, blue);
-                let [back_red, back_green, back_blue] = pixel.to_rgb();
-                assert!(Rgb565::from_rgb(back_red, back_green, back_blue) == pixel);
-            }
-        }
+fn rgb_read_back_converts_to_the_same_pixel_for_all_65536_values() {
+    for word in 0..=u16::MAX {
+        let pixel = Rgb565::from_bytes(word.to_le_bytes());
+        let [red, green, blue] = pixel.to_rgb();
+        assert!(Rgb565::from_rgb(red, green, blue) == pixel, "{word:#06X}");
+    }
+}
+
+#[test]
+fn rgb_read_back_expands_by_bit_replication_for_all_65536_values() {
+    for word in 0..=u16::MAX {
+        let pixel = Rgb565::from_bytes(word.to_le_bytes());
+        assert_eq!(
+            pixel.to_rgb(),
+            expand_with_bit_replication(word),
+            "{word:#06X}"
+        );
+    }
+}
+
+#[test]
+fn pure_red_reads_back_as_ff_00_00() {
+    assert_eq!(Rgb565::from_rgb(255, 0, 0).to_rgb(), [0xFF, 0x00, 0x00]);
+}
+
+#[test]
+fn the_twelve_colour_roles_read_back_as_their_hex_values() {
+    let roles: [(&str, u16, [u8; 3]); 12] = [
+        ("bg", 0x0862, [0x08, 0x0C, 0x10]),
+        ("surface", 0x10A3, [0x10, 0x14, 0x18]),
+        ("raised", 0x1905, [0x18, 0x20, 0x29]),
+        ("border", 0x2987, [0x29, 0x30, 0x39]),
+        ("track", 0x31C8, [0x31, 0x38, 0x42]),
+        ("strong", 0x638F, [0x63, 0x71, 0x7B]),
+        ("fg", 0xE75D, [0xE7, 0xEB, 0xEF]),
+        ("muted", 0x8CD4, [0x8C, 0x9A, 0xA5]),
+        ("accent", 0x2E97, [0x29, 0xD3, 0xBD]),
+        ("on-accent", 0x0104, [0x00, 0x20, 0x21]),
+        ("warn", 0xF5A7, [0xF7, 0xB6, 0x39]),
+        ("err", 0xFBCF, [0xFF, 0x79, 0x7B]),
+    ];
+
+    for (role, word, hex) in roles {
+        assert_eq!(
+            Rgb565::from_bytes(word.to_le_bytes()).to_rgb(),
+            hex,
+            "{role}"
+        );
     }
 }
 

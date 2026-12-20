@@ -805,6 +805,31 @@ fn an_engine_thread_that_is_told_to_stop_starts_no_quit_limit_and_logs_nothing()
 }
 
 #[test]
+fn a_stop_that_arrives_with_the_end_of_the_work_is_a_planned_end() {
+    // Both are ready at once; without the stop checked first, a tie is picked at random.
+    for _ in 0..20 {
+        let parts = build_engine_thread_parts(ONE_HOUR);
+        let (stop_engine, engine_stopped) = oneshot::channel::<()>();
+        stop_engine.send(()).unwrap();
+
+        let ((), lines) = capture_logs(|| {
+            run_engine_thread(
+                build_runtime(),
+                async {},
+                engine_stopped,
+                parts.requester.clone(),
+            );
+        });
+
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(parts.message_loop.run().is_ok());
+        assert!(parts.requester.start_deadline());
+        parts.requester.finish();
+        assert!(parts.process_exit.exits().is_empty());
+    }
+}
+
+#[test]
 fn an_engine_thread_whose_stop_sender_is_dropped_starts_no_quit_limit() {
     let parts = build_engine_thread_parts(ONE_HOUR);
     let (stop_engine, engine_stopped) = oneshot::channel::<()>();

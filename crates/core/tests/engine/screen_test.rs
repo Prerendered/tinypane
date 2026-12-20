@@ -28,6 +28,7 @@ fn build_options(is_screen_simulated: bool) -> StartOptions {
         subcommand: Subcommand::RunCore,
         data_folder_path: Some(PathBuf::from("unused")),
         is_screen_simulated,
+        simulated_screen_actions: Vec::new(),
     }
 }
 

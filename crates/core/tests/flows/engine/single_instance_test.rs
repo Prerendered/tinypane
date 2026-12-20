@@ -14,6 +14,7 @@ fn build_options(path: std::path::PathBuf) -> StartOptions {
         subcommand: Subcommand::RunCore,
         data_folder_path: Some(path),
         is_screen_simulated: true,
+        simulated_screen_actions: Vec::new(),
     }
 }
 

@@ -20,6 +20,7 @@ fn build_simulated_options() -> StartOptions {
         subcommand: Subcommand::BringUpTest,
         data_folder_path: None,
         is_screen_simulated: true,
+        simulated_screen_actions: Vec::new(),
     }
 }
 

@@ -25,6 +25,40 @@ two redraws of the whole picture: 1 to 1440, 0 turns it off, 60 when missing.
 The exe opens the real Screen unless `TINYPANE_SCREEN=simulated` is set; `bash scripts/dev.sh core`
 sets it.
 
+On the Simulated screen the Core takes `--at <seconds> <action> [value]`, as often as needed.
+Each action happens that many seconds (decimals allowed) after the Core started, in order of
+time, and with equal times in the order typed. Without `stop` the Core runs until it is ended.
+The real Screen refuses `--at` with one line, before anything is opened.
+
+| Action | What happens |
+|---|---|
+| `picture <file.png>` | waits until the Core has sent what it had to send, then saves the picture, replacing the file |
+| `unplug` | the Screen loses its cable and power; the Core notices at once and searches |
+| `replug <port name>` | plugged in again under that name, powered on afresh; the Core connects at once and draws everything again |
+| `port-busy` | another program takes the port; the Core notices at its next connect, so add a `replug` or a `resume` |
+| `port-free` | that program lets go; the Core finds out at its next search, or at once after a `replug` |
+| `sleep` | the PC goes to sleep: the Core makes the Screen Dark and closes the port, then the port is gone |
+| `resume` | the PC wakes: the port is back, then the Core lights the Screen and draws everything again |
+| `stop` | the Core quits as from the Tray icon, exit code 0 |
+
+The picture is what the Screen holds in its memory, so it does not show that the backlight is
+off; the log line of each action says it. A relative path counts from the checkout. `.dev-data/`
+is gitignored. A snapshot, which takes well under a second once built:
+
+```
+bash scripts/dev.sh core --at 0 picture .dev-data/start.png --at 0 stop
+```
+
+Port busy on a running Core (it tries at 1, 3 and 7 s; the last try finds the port free):
+
+```
+bash scripts/dev.sh core --at 1 port-busy --at 1 replug SIM2 --at 4 port-free --at 10 picture .dev-data/back.png --at 10 stop
+```
+
+After every run on the Simulated screen the last line on stderr holds the pixel byte count and the
+protocol violation count. Quit from the Tray icon prints it too; Ctrl+C ends the Core at once
+without it.
+
 Quit from the Tray icon ends it with the Screen dark. Ending the process any other way leaves the
 last picture on the Screen.
 

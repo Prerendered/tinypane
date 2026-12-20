@@ -6,13 +6,17 @@ use std::path::PathBuf;
 use crate::constants::bring_up_test::BRING_UP_TEST_ARGUMENT;
 use crate::constants::data_folder::DATA_FOLDER_VARIABLE;
 use crate::constants::screen::{SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE};
+use crate::constants::simulated_screen_control::SCREEN_ACTION_ARGUMENT;
 use crate::constants::start_options::MAX_LOGGED_ARGUMENT_CHARACTERS;
+use crate::features::screen::simulated_screen_control::{ScreenActionError, parse_screen_action};
 use crate::types::start_options::{StartOptions, Subcommand};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartOptionsError {
     #[error("unknown argument \"{argument}\"")]
     UnknownArgument { argument: String },
+    #[error(transparent)]
+    ScreenAction(#[from] ScreenActionError),
 }
 
 /// `arguments` come without the program name. This is the only place the environment is read.
@@ -21,6 +25,12 @@ pub fn parse_start_options(
     get_variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<StartOptions, StartOptionsError> {
     let mut arguments = arguments.into_iter();
+    let data_folder_path = get_variable(DATA_FOLDER_VARIABLE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let is_screen_simulated =
+        get_variable(SCREEN_VARIABLE).is_some_and(|value| value == SIMULATED_SCREEN_VALUE);
+    let mut simulated_screen_actions = Vec::new();
     let subcommand = match arguments.next() {
         None => Subcommand::RunCore,
         Some(first) if first == BRING_UP_TEST_ARGUMENT => {
@@ -29,17 +39,26 @@ pub fn parse_start_options(
             }
             Subcommand::BringUpTest
         }
-        Some(first) => return Err(build_unknown_argument(&first)),
+        Some(first) => {
+            let mut next = Some(first);
+            while let Some(argument) = next {
+                if argument != SCREEN_ACTION_ARGUMENT {
+                    return Err(build_unknown_argument(&argument));
+                }
+                if !is_screen_simulated {
+                    return Err(ScreenActionError::RealScreen.into());
+                }
+                simulated_screen_actions.push(parse_screen_action(&mut arguments)?);
+                next = arguments.next();
+            }
+            Subcommand::RunCore
+        }
     };
-    let data_folder_path = get_variable(DATA_FOLDER_VARIABLE)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let is_screen_simulated =
-        get_variable(SCREEN_VARIABLE).is_some_and(|value| value == SIMULATED_SCREEN_VALUE);
     Ok(StartOptions {
         subcommand,
         data_folder_path,
         is_screen_simulated,
+        simulated_screen_actions,
     })
 }
 

@@ -19,3 +19,4 @@ message and the engine calls the next feature.
 - `tray.rs` keeps the Tray icon in step with the Core.
 - `quit.rs` holds the one order in which everything ends and its one time limit. A new part of
   the Core adds its step there, after the Screen. The menu's Quit does not go through the engine.
+- `simulated_screen_control.rs` runs the Core with a developer's actions beside it, on one extra thread that exists only with `--at`.

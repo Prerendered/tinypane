@@ -2,11 +2,17 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tinypane_core::constants::bring_up_test::BRING_UP_TEST_ARGUMENT;
 use tinypane_core::constants::data_folder::DATA_FOLDER_VARIABLE;
 use tinypane_core::constants::screen::{SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE};
+use tinypane_core::engine::core_start::format_exit_reason;
 use tinypane_core::engine::start_options::{StartOptionsError, parse_start_options};
+use tinypane_core::features::screen::simulated_screen_control::ScreenActionError;
+use tinypane_core::types::simulated_screen_control::{
+    ScheduledScreenAction, SimulatedScreenAction,
+};
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
 
 fn no_variables(_name: &str) -> Option<OsString> {
@@ -15,7 +21,9 @@ fn no_variables(_name: &str) -> Option<OsString> {
 
 fn get_unknown_argument(argument: &str) -> String {
     let error = parse_start_options([OsString::from(argument)], no_variables).unwrap_err();
-    let StartOptionsError::UnknownArgument { argument } = error;
+    let StartOptionsError::UnknownArgument { argument } = error else {
+        panic!("the error is not an unknown argument");
+    };
     argument
 }
 
@@ -29,6 +37,7 @@ fn no_arguments_run_the_core_in_the_default_data_folder() {
             subcommand: Subcommand::RunCore,
             data_folder_path: None,
             is_screen_simulated: false,
+            simulated_screen_actions: Vec::new(),
         }
     );
 }
@@ -165,6 +174,7 @@ fn the_bring_up_test_argument_starts_the_bring_up_test() {
             subcommand: Subcommand::BringUpTest,
             data_folder_path: None,
             is_screen_simulated: false,
+            simulated_screen_actions: Vec::new(),
         }
     );
 }
@@ -241,4 +251,186 @@ fn the_simulated_screen_is_chosen_for_the_bring_up_test_and_for_the_core_alike()
     assert!(core.is_screen_simulated);
     assert!(bring_up.is_screen_simulated);
     assert_eq!(bring_up.subcommand, Subcommand::BringUpTest);
+}
+
+fn get_variables_of_screen(value: Option<&'static str>) -> impl Fn(&str) -> Option<OsString> {
+    move |name| {
+        if name == SCREEN_VARIABLE {
+            value.map(OsString::from)
+        } else {
+            None
+        }
+    }
+}
+
+fn simulated_variables(name: &str) -> Option<OsString> {
+    (name == SCREEN_VARIABLE).then(|| OsString::from(SIMULATED_SCREEN_VALUE))
+}
+
+fn to_arguments(arguments: &[&str]) -> Vec<OsString> {
+    arguments
+        .iter()
+        .map(|argument| OsString::from(*argument))
+        .collect()
+}
+
+#[test]
+fn the_at_argument_is_refused_with_the_real_screen_in_every_case_the_variable_is_not_simulated() {
+    for screen_value in [None, Some(""), Some("serial"), Some("Simulated")] {
+        for arguments in [
+            vec!["--at", "1", "unplug"],
+            vec!["--at", "nonsense"],
+            vec!["--at"],
+            vec!["--at", "1", "unplug", "extra"],
+        ] {
+            let result = parse_start_options(
+                to_arguments(&arguments),
+                get_variables_of_screen(screen_value),
+            );
+
+            assert!(
+                matches!(
+                    result,
+                    Err(StartOptionsError::ScreenAction(
+                        ScreenActionError::RealScreen
+                    ))
+                ),
+                "{screen_value:?} {arguments:?}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_refusal_with_the_real_screen_is_one_line_that_names_the_screen_variable() {
+    let error =
+        parse_start_options(to_arguments(&["--at", "1", "unplug"]), no_variables).unwrap_err();
+
+    let reason = format_exit_reason(&error);
+
+    assert!(!reason.contains('\n') && !reason.contains('\r'));
+    assert!(reason.contains(SCREEN_VARIABLE), "{reason}");
+    assert!(!reason.is_empty());
+}
+
+#[test]
+fn two_at_arguments_in_a_row_give_both_actions_in_the_order_typed() {
+    let options = parse_start_options(
+        to_arguments(&["--at", "2", "unplug", "--at", "1.5", "replug", "SIM2"]),
+        simulated_variables,
+    )
+    .unwrap();
+
+    assert_eq!(
+        options.simulated_screen_actions,
+        vec![
+            ScheduledScreenAction {
+                due_after: Duration::from_secs(2),
+                action: SimulatedScreenAction::Unplug,
+            },
+            ScheduledScreenAction {
+                due_after: Duration::from_millis(1500),
+                action: SimulatedScreenAction::Replug {
+                    port_name: "SIM2".to_string(),
+                },
+            },
+        ]
+    );
+    assert_eq!(options.subcommand, Subcommand::RunCore);
+    assert!(options.is_screen_simulated);
+}
+
+#[test]
+fn without_the_at_argument_the_list_of_actions_is_empty() {
+    let simulated = parse_start_options(Vec::<OsString>::new(), simulated_variables).unwrap();
+    let real = parse_start_options(Vec::<OsString>::new(), no_variables).unwrap();
+
+    assert!(simulated.simulated_screen_actions.is_empty());
+    assert!(real.simulated_screen_actions.is_empty());
+}
+
+#[test]
+fn an_argument_after_an_action_is_an_unknown_argument_named_as_typed() {
+    for extra in ["extra", BRING_UP_TEST_ARGUMENT] {
+        let result = parse_start_options(
+            to_arguments(&["--at", "1", "unplug", extra]),
+            simulated_variables,
+        );
+
+        let Err(StartOptionsError::UnknownArgument { argument }) = result else {
+            panic!("{extra}: the argument after the action was not refused");
+        };
+        assert_eq!(argument, extra);
+    }
+}
+
+#[test]
+fn the_bring_up_test_argument_followed_by_the_at_argument_is_an_unknown_argument() {
+    let result = parse_start_options(
+        to_arguments(&[BRING_UP_TEST_ARGUMENT, "--at", "1", "unplug"]),
+        simulated_variables,
+    );
+
+    let Err(StartOptionsError::UnknownArgument { argument }) = result else {
+        panic!("the at argument after the Bring-up test was accepted");
+    };
+    assert_eq!(argument, "--at");
+}
+
+#[test]
+fn a_bad_action_on_the_simulated_screen_gives_the_error_of_the_action() {
+    let result = parse_start_options(to_arguments(&["--at", "x", "unplug"]), simulated_variables);
+
+    assert!(matches!(
+        result,
+        Err(StartOptionsError::ScreenAction(
+            ScreenActionError::Incomplete
+        ))
+    ));
+}
+
+#[test]
+fn an_error_of_the_action_is_one_line_when_it_leaves_the_start() {
+    let error =
+        parse_start_options(to_arguments(&["--at", "1", "jump"]), simulated_variables).unwrap_err();
+
+    let reason = format_exit_reason(&error);
+
+    assert!(!reason.contains('\n') && !reason.contains('\r'));
+    assert!(reason.contains("--at"), "{reason}");
+}
+
+#[test]
+fn an_argument_that_is_not_at_is_unknown_also_on_the_simulated_screen() {
+    let result = parse_start_options(
+        to_arguments(&["--at", "1", "unplug", "--bogus"]),
+        simulated_variables,
+    );
+
+    assert!(matches!(
+        result,
+        Err(StartOptionsError::UnknownArgument { .. })
+    ));
+}
+
+#[test]
+fn the_at_argument_and_the_data_folder_variable_work_together() {
+    let options = parse_start_options(to_arguments(&["--at", "0", "stop"]), |name| match name {
+        SCREEN_VARIABLE => Some(OsString::from(SIMULATED_SCREEN_VALUE)),
+        DATA_FOLDER_VARIABLE => Some(OsString::from("C:/somewhere/else")),
+        _ => None,
+    })
+    .unwrap();
+
+    assert_eq!(
+        options.data_folder_path,
+        Some(PathBuf::from("C:/somewhere/else"))
+    );
+    assert_eq!(
+        options.simulated_screen_actions,
+        vec![ScheduledScreenAction {
+            due_after: Duration::ZERO,
+            action: SimulatedScreenAction::StopCore,
+        }]
+    );
 }

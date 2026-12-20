@@ -23,6 +23,7 @@ use crate::engine::start_options::StartOptionsError;
 use crate::features::screen::bring_up_test::BringUpTestError;
 use crate::features::screen::screen_thread::ScreenHandle;
 use crate::features::screen::simulated_screen::SimulatedScreen;
+use crate::features::screen::simulated_screen_control::ScreenControlError;
 use crate::platform::data_folder::{DataFolder, DataFolderError, DataFolderLocator};
 use crate::platform::instance_lock::{InstanceLock, InstanceLockError};
 use crate::platform::tray_icon::TrayIcon;
@@ -54,6 +55,8 @@ pub enum CoreError {
     MessageLoop { source: io::Error },
     #[error(transparent)]
     BringUpTest(#[from] BringUpTestError),
+    #[error(transparent)]
+    ScreenControl(#[from] ScreenControlError),
     #[error(
         "the Bring-up test needs the debug build, because this one cannot read the keyboard; run \"cargo build -p tinypane-core\" and then \"target\\debug\\tinypane-core.exe bring-up-test\""
     )]

@@ -23,6 +23,12 @@ pub const QUIT_LABEL: &str = "Quit TinyPane";
 /// A longer name would make the menu too wide.
 pub const MAX_TRAY_NAME_CHARS: usize = 40;
 
+/// Direction marks and line separators that could reorder or break the text around a name.
+pub const TRAY_NAME_DROPPED_CHARS: [char; 14] = [
+    '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}',
+];
+
 /// What Windows reserves for the tooltip in UTF-16 units, the closing zero included.
 pub const TRAY_TOOLTIP_UNITS: usize = 128;
 

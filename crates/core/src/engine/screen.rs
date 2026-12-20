@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::constants::power::RECOVERY_REDRAW_UNIT;
+use crate::constants::screen::{SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE};
 use crate::engine::core_start::CoreError;
 use crate::engine::engine_poster::EnginePoster;
 use crate::features::screen::screen_connector::{ScreenConnector, SerialConnector};
@@ -35,6 +36,11 @@ pub fn start_screen(
     recovery_interval: Option<Duration>,
 ) -> Result<(ScreenThread, Option<SimulatedScreen>), CoreError> {
     let (connector, simulated_screen) = build_screen_connector(options.is_screen_simulated);
+    if let Some(value) = &options.ignored_screen_value {
+        warn!(
+            "{SCREEN_VARIABLE} is \"{value}\", not the accepted value \"{SIMULATED_SCREEN_VALUE}\"; the real Screen is used"
+        );
+    }
     info!(
         is_screen_simulated = options.is_screen_simulated,
         recovery_redraw = %describe_recovery_interval(recovery_interval),

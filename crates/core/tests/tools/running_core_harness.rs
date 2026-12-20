@@ -82,6 +82,7 @@ impl RunningCoreHarness {
             data_folder_path: Some(data_folder_path.to_path_buf()),
             is_screen_simulated: true,
             simulated_screen_actions: Vec::new(),
+            ignored_screen_value: None,
         };
         let (handles_sender, handles_receiver) = mpsc::channel();
         let (ended_sender, ended) = mpsc::channel();

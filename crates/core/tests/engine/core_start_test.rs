@@ -687,3 +687,31 @@ fn ending_the_message_loop_from_another_thread_ends_a_run_the_same_way() {
     assert_ended_like_a_quit(&core, &path);
     assert!(core.tray_icon.closed_menu_count() >= 1);
 }
+
+#[test]
+fn an_engine_thread_that_ends_by_itself_starts_the_quit_limit_so_the_process_is_ended_in_time() {
+    let temp = TempDataFolder::create();
+    let process_exit = FakeProcessExit::default();
+    let platform = CorePlatform {
+        process_exit: Arc::new(process_exit.clone()),
+        ..build_fake_platform(false)
+    };
+    let options = build_options(Some(temp.path().join("data")));
+    let claimed = claim_data_folder(&options, platform.data_folder_locator.as_ref()).unwrap();
+    let running =
+        start_core_with_quit_deadline(claimed, &options, &platform, Duration::from_millis(300))
+            .unwrap();
+    assert!(running.screen().wait_until_idle(WAIT_LIMIT));
+    let quit_requester = running.quit_requester().clone();
+
+    // The loop is never run, as when the message that ends it cannot be posted: only the
+    // limit can end the process. Stopping the engine ends its thread without any Quit request.
+    let (_, _lines) = capture_logs(|| {
+        let _ = running.shut_down();
+        process_exit.wait_for_exit();
+    });
+
+    assert_eq!(process_exit.exits().len(), 1);
+    assert_eq!(quit_requester.time_left(), Duration::ZERO);
+    quit_requester.finish();
+}

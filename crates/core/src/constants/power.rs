@@ -13,5 +13,5 @@ pub const RESUME_MERGE_WINDOW: Duration = Duration::from_secs(5);
 /// reported, that long.
 pub const RESUME_STATUS_GRACE: Duration = Duration::from_secs(10);
 
-/// The unit of the Recovery redraw setting.
-pub const RECOVERY_REDRAW_UNIT: Duration = Duration::from_mins(1);
+/// For showing a Recovery interval in minutes.
+pub const SECONDS_PER_MINUTE: u64 = 60;

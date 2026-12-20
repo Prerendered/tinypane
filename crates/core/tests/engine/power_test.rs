@@ -179,7 +179,10 @@ fn a_resume_log_line_says_the_light_was_requested_and_not_that_the_screen_is_lit
 
     let ((), lines) = capture_logs(|| handle_power_event(&handle, PowerEvent::Resumed));
 
-    let info: Vec<&String> = lines.iter().filter(|line| line.starts_with("INFO")).collect();
+    let info: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("INFO"))
+        .collect();
     assert_eq!(info.len(), 1, "{lines:?}");
     assert!(info[0].contains("requested"), "{lines:?}");
     assert!(!info[0].contains("lit again"), "{lines:?}");

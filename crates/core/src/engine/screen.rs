@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 
-use crate::constants::power::RECOVERY_REDRAW_UNIT;
+use crate::constants::power::SECONDS_PER_MINUTE;
 use crate::constants::screen::{SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE};
 use crate::engine::core_start::CoreError;
 use crate::engine::engine_poster::EnginePoster;
@@ -43,7 +43,9 @@ pub fn start_screen(
     }
     info!(
         is_screen_simulated = options.is_screen_simulated,
-        recovery_redraw = %describe_recovery_interval(recovery_interval),
+        recovery_redraw = %format_recovery_interval(
+            recovery_interval.map(|interval| interval.as_secs() / SECONDS_PER_MINUTE)
+        ),
         "the screen thread starts"
     );
     let screen_thread = spawn_screen_thread(
@@ -61,14 +63,9 @@ pub fn start_screen(
     Ok((screen_thread, simulated_screen))
 }
 
-fn describe_recovery_interval(recovery_interval: Option<Duration>) -> String {
-    recovery_interval.map_or_else(
+fn format_recovery_interval(minutes: Option<u64>) -> String {
+    minutes.map_or_else(
         || "off".to_owned(),
-        |interval| {
-            format!(
-                "every {} minutes",
-                interval.as_secs() / RECOVERY_REDRAW_UNIT.as_secs()
-            )
-        },
+        |minutes| format!("every {minutes} minutes"),
     )
 }

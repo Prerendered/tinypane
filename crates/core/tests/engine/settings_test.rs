@@ -183,6 +183,27 @@ fn unknown_setting_name_with_a_line_break_stays_on_one_log_line() {
 }
 
 #[test]
+fn a_very_long_unknown_setting_name_is_logged_cut_to_a_short_length() {
+    let temp = TempDataFolder::create();
+    let data_folder = DataFolder::open(temp.path()).unwrap();
+    let long_name = "k".repeat(60_000);
+    fs::write(
+        temp.path().join(SETTINGS_FILE_NAME),
+        format!(r#"{{ "{long_name}": 1 }}"#),
+    )
+    .unwrap();
+
+    let (_, lines) = capture_logs(|| load_settings(&data_folder));
+
+    assert_eq!(count_level(&lines, "WARN"), 1, "{} lines", lines.len());
+    let longest_run = lines[0].split(|c| c != 'k').map(str::len).max().unwrap();
+    assert!(
+        longest_run > 0 && longest_run <= 256,
+        "{longest_run} characters of the name were logged"
+    );
+}
+
+#[test]
 fn empty_object_with_a_byte_order_mark_gives_no_warning() {
     let temp = TempDataFolder::create();
     let data_folder = DataFolder::open(temp.path()).unwrap();

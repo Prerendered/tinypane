@@ -23,3 +23,4 @@ Everything that touches the screen (glossary: Screen, Simulated screen, Screen t
 - `ScreenThread::darken_and_stop` makes the Screen Dark and stops the thread in one request, so a
   late wake-up cannot light it again. The Simulated screen can hang its writes, as a Screen
   that takes nothing more does.
+- The command-line control of the Simulated screen (`simulated_screen_control.rs`, `picture_png.rs`) lives here until the Local API has routes for it.

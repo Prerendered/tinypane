@@ -20,10 +20,10 @@ pub const PORT_BUSY_ACTION: &str = "port-busy";
 /// Lets that program give the port back.
 pub const PORT_FREE_ACTION: &str = "port-free";
 
-/// Puts the PC to sleep, as the port sees it.
+/// Sends the PC to sleep: the Core hears of it first, then the port is gone.
 pub const SLEEP_ACTION: &str = "sleep";
 
-/// Wakes the PC, as the port sees it.
+/// Wakes the PC: the port is back first, then the Core hears of it.
 pub const RESUME_ACTION: &str = "resume";
 
 /// Ends the Core normally.

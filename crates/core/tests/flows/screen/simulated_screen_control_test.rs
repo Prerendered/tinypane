@@ -193,7 +193,9 @@ fn expected_start_pixels() -> Vec<u8> {
     let native_frame = build_native_frame(&build_start_frame(Orientation::Portrait));
     native_frame
         .bytes()
-        .chunks_exact(BYTES_PER_PIXEL)
+        .as_chunks::<BYTES_PER_PIXEL>()
+        .0
+        .iter()
         .flat_map(|pixel| expand_with_bit_replication(u16::from_le_bytes([pixel[0], pixel[1]])))
         .collect()
 }

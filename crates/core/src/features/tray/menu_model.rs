@@ -2,7 +2,7 @@
 
 use crate::constants::tray::{
     MAX_TRAY_NAME_CHARS, QUIT_LABEL, STATUS_PORT_BUSY_SUFFIX, STATUS_PREFIX, STATUS_RUNNING,
-    STATUS_SEARCHING, STATUS_SIMULATED,
+    STATUS_SEARCHING, STATUS_SIMULATED, TRAY_NAME_DROPPED_CHARS,
 };
 use crate::types::screen::ScreenStatus;
 use crate::types::tray::{TrayAction, TrayIconVariant, TrayMenuItem, TrayState, TrayView};
@@ -45,9 +45,13 @@ pub fn build_tray_view(state: &TrayState) -> TrayView {
     }
 }
 
-/// Names come from outside the Core, so control characters go and a long name is cut.
+/// Names come from outside the Core, so control characters go, and so do direction marks
+/// and line separators, which could reorder the text around the name; a long name is cut.
 pub fn format_tray_name(name: &str) -> String {
-    let clean: Vec<char> = name.chars().filter(|c| !c.is_control()).collect();
+    let clean: Vec<char> = name
+        .chars()
+        .filter(|c| !c.is_control() && !TRAY_NAME_DROPPED_CHARS.contains(c))
+        .collect();
     if clean.len() <= MAX_TRAY_NAME_CHARS {
         return clean.into_iter().collect();
     }

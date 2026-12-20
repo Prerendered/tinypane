@@ -13,6 +13,7 @@ mod windows;
 // `self::`: the module has the same name as the crate.
 #[cfg(windows)]
 pub use self::windows::{
+    dll_search::restrict_dll_search,
     message_loop::{MessageLoop, MessageLoopStopper},
     parent_console::attach_parent_console,
     plug_watch::{PlugWatch, parse_plug_event},
@@ -49,4 +50,10 @@ pub fn build_platform() -> CorePlatform {
         tray_icon: Arc::new(self::windows::tray_icon::WindowsTrayIcon::new()),
         process_exit: Arc::new(WindowsProcessExit),
     }
+}
+
+/// Nothing to restrict outside Windows.
+#[cfg(not(windows))]
+pub fn restrict_dll_search() -> std::io::Result<()> {
+    Ok(())
 }

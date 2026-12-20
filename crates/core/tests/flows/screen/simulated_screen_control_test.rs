@@ -2,8 +2,9 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,7 +35,7 @@ use crate::tools::fake_platform::build_fake_platform;
 use crate::tools::fake_process_exit::FakeProcessExit;
 use crate::tools::fake_tray_icon::FakeTrayIcon;
 use crate::tools::frame_painting::build_native_frame;
-use crate::tools::log_capture::capture_logs;
+use crate::tools::log_capture::{capture_logs, install_log_capture};
 use crate::tools::temp_data_folder::TempDataFolder;
 
 /// Only stops a hang: the machine may be saturated, so nothing here asserts that something was fast.
@@ -602,4 +603,94 @@ fn a_picture_that_cannot_be_saved_ends_the_run_by_itself_with_a_line_naming_the_
     assert!(run.report.is_some());
     assert!(!run.screen.is_port_open());
     assert!(!run.tray_icon.is_added());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actions that were never due
+
+const CHILD_LIMIT: Duration = Duration::from_secs(120);
+
+fn read_in_thread(mut source: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        let _ = source.read_to_string(&mut text);
+        text
+    })
+}
+
+/// Runs one ignored test of this file alone in a process of its own, because the control thread
+/// logs on a thread the test cannot capture from, and fails with everything it printed when it ran
+/// no test, failed, crashed or hung.
+fn run_in_child_process(test_name: &str) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!(
+            "flows::screen::simulated_screen_control_test::{test_name}"
+        ))
+        .args(["--ignored", "--nocapture", "--test-threads=1"])
+        .env(SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = read_in_thread(child.stdout.take().unwrap());
+    let stderr = read_in_thread(child.stderr.take().unwrap());
+    let deadline = Instant::now() + CHILD_LIMIT;
+    let exit_status = loop {
+        if let Some(exit_status) = child.try_wait().unwrap() {
+            break exit_status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "the child test hung and was killed\n{}\n{}",
+                stdout.join().unwrap(),
+                stderr.join().unwrap()
+            );
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+    assert!(
+        exit_status.success(),
+        "the child test failed ({exit_status})\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "the child ran no test, or not exactly one\n{stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn a_quit_from_the_menu_with_a_picture_still_waiting_says_how_many_actions_were_dropped() {
+    run_in_child_process("a_quit_from_the_menu_with_a_picture_still_waiting_child");
+}
+
+#[test]
+#[ignore = "started by a_quit_from_the_menu_with_a_picture_still_waiting_says_how_many_actions_were_dropped"]
+fn a_quit_from_the_menu_with_a_picture_still_waiting_child() {
+    let lines = install_log_capture();
+    let folder = TempDataFolder::create();
+    let picture_path = file_in(&folder, "never.png");
+    let flow = start_flow(&folder, &["--at", "3600", "picture", &picture_path]);
+    flow.wait_until_at_rest();
+
+    flow.tray_icon.choose(TrayAction::Quit);
+    let run = flow.finish();
+
+    assert!(run.outcome.is_ok(), "{:?}", run.outcome);
+    assert!(!Path::new(&picture_path).exists());
+    let lines = lines.lock().unwrap().clone();
+    let dropped: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("INFO") && line.contains("dropped_action_count"))
+        .collect();
+    assert_eq!(dropped.len(), 1, "{lines:#?}");
+    assert!(
+        dropped[0].contains(" dropped_action_count=1"),
+        "{}",
+        dropped[0]
+    );
 }

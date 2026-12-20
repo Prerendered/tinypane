@@ -252,7 +252,7 @@ fn port_names_of_letters_and_digits_are_accepted_whatever_their_case() {
 }
 
 #[test]
-fn every_screen_action_error_is_one_line_with_the_words_of_the_plan() {
+fn every_screen_action_error_is_one_line_that_says_what_is_expected() {
     let expected = [
         (
             ScreenActionError::Incomplete,

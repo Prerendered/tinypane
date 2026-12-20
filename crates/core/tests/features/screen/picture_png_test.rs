@@ -10,7 +10,8 @@ const WIDTH: usize = SCREEN_WIDTH as usize;
 const HEIGHT: usize = SCREEN_HEIGHT as usize;
 const RGB_BYTES_PER_PIXEL: usize = 3;
 
-/// The bit replication of design.md section 4.2, written out again so the test does not lean on
+/// Bit replication: the top bits of each channel are repeated in its low bits, so full red, green
+/// and blue all become 0xFF. Written out again so the test does not lean on
 /// the code it checks.
 fn expand_with_bit_replication(word: u16) -> [u8; 3] {
     let red = (word >> 11) as u8;

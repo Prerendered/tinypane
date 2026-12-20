@@ -2,26 +2,31 @@
 
 use std::error::Error;
 use std::fmt;
+use std::future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tinypane_core::constants::quit::QUIT_DEADLINE;
 use tinypane_core::constants::screen::DARK_SCREEN_METHOD;
 use tinypane_core::engine::core_start::{
-    CoreError, claim_data_folder, format_exit_reason, start_core, start_core_with_quit_deadline,
+    CoreError, claim_data_folder, format_exit_reason, run_engine_thread, start_core,
+    start_core_with_quit_deadline,
 };
 use tinypane_core::engine::quit::QuitRequester;
 use tinypane_core::features::screen::screen_thread::ScreenHandle;
 use tinypane_core::features::screen::simulated_screen::SimulatedScreen;
-use tinypane_core::platform::{CorePlatform, MessageLoopStopper};
+use tinypane_core::platform::{CorePlatform, MessageLoop, MessageLoopStopper};
 use tinypane_core::types::engine::{EngineMessage, EngineStopped};
+use tinypane_core::types::quit::QuitReason;
 use tinypane_core::types::screen::DarkScreenMethod;
 use tinypane_core::types::settings::Settings;
 use tinypane_core::types::start_options::{StartOptions, Subcommand};
+use tokio::sync::oneshot;
 
 use crate::tools::core_harness::CoreHarness;
 use crate::tools::fake_platform::{RecordingLocator, build_fake_platform, build_forbidden_locator};
@@ -686,4 +691,192 @@ fn ending_the_message_loop_from_another_thread_ends_a_run_the_same_way() {
 
     assert_ended_like_a_quit(&core, &path);
     assert!(core.tray_icon.closed_menu_count() >= 1);
+}
+
+const ONE_HOUR: Duration = Duration::from_secs(3600);
+
+/// A QuitRequester on fakes, for running the Engine thread's body on the test thread.
+struct EngineThreadParts {
+    requester: QuitRequester,
+    message_loop: MessageLoop,
+    tray_icon: FakeTrayIcon,
+    process_exit: FakeProcessExit,
+}
+
+fn build_engine_thread_parts(deadline: Duration) -> EngineThreadParts {
+    let message_loop = MessageLoop::new().unwrap();
+    let tray_icon = FakeTrayIcon::default();
+    let process_exit = FakeProcessExit::default();
+    let requester = QuitRequester::new(
+        message_loop.stopper(),
+        Arc::new(tray_icon.clone()),
+        Arc::new(process_exit.clone()),
+        deadline,
+    );
+    EngineThreadParts {
+        requester,
+        message_loop,
+        tray_icon,
+        process_exit,
+    }
+}
+
+fn engine_end_warnings(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .filter(|line| {
+            line.starts_with("WARN") && line.contains("the engine thread ended by itself")
+        })
+        .count()
+}
+
+#[test]
+fn an_engine_thread_that_ends_by_itself_starts_the_quit_limit_so_the_process_is_ended_in_time() {
+    let parts = build_engine_thread_parts(Duration::from_millis(300));
+    // Kept alive: a dropped sender would be a planned stop.
+    let (_stop_engine, engine_stopped) = oneshot::channel::<()>();
+    let t0 = Instant::now();
+
+    let ((), lines) = capture_logs(|| {
+        run_engine_thread(
+            build_runtime(),
+            async {},
+            engine_stopped,
+            parts.requester.clone(),
+        );
+    });
+    // Nothing runs the loop or finishes the Quit, as when the menu holds the main thread.
+    let exit = parts.process_exit.wait_for_exit();
+
+    assert!(exit >= t0 + Duration::from_millis(300));
+    assert_eq!(parts.process_exit.exits().len(), 1);
+    assert_eq!(engine_end_warnings(&lines), 1, "{lines:?}");
+    assert!(parts.message_loop.run().is_ok());
+    assert_eq!(parts.tray_icon.closed_menu_count(), 1);
+    assert_eq!(parts.requester.time_left(), Duration::ZERO);
+    parts.requester.finish();
+}
+
+#[test]
+fn an_engine_thread_that_panics_starts_the_quit_limit_too() {
+    let parts = build_engine_thread_parts(Duration::from_millis(300));
+    let (_stop_engine, engine_stopped) = oneshot::channel::<()>();
+
+    let (result, _lines) = capture_logs(|| {
+        catch_unwind(AssertUnwindSafe(|| {
+            run_engine_thread(
+                build_runtime(),
+                async { panic!("engine") },
+                engine_stopped,
+                parts.requester.clone(),
+            );
+        }))
+    });
+    assert!(result.is_err());
+    parts.process_exit.wait_for_exit();
+
+    assert_eq!(parts.process_exit.exits().len(), 1);
+    assert!(parts.message_loop.run().is_ok());
+    assert_eq!(parts.tray_icon.closed_menu_count(), 1);
+    parts.requester.finish();
+}
+
+#[test]
+fn an_engine_thread_that_is_told_to_stop_starts_no_quit_limit_and_logs_nothing() {
+    let parts = build_engine_thread_parts(ONE_HOUR);
+    let (stop_engine, engine_stopped) = oneshot::channel::<()>();
+    stop_engine.send(()).unwrap();
+
+    let ((), lines) = capture_logs(|| {
+        run_engine_thread(
+            build_runtime(),
+            future::pending::<()>(),
+            engine_stopped,
+            parts.requester.clone(),
+        );
+    });
+
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(parts.message_loop.run().is_ok());
+    assert_eq!(parts.tray_icon.closed_menu_count(), 1);
+    assert!(parts.requester.start_deadline());
+    parts.requester.finish();
+    assert!(parts.process_exit.exits().is_empty());
+}
+
+#[test]
+fn an_engine_thread_whose_stop_sender_is_dropped_starts_no_quit_limit() {
+    let parts = build_engine_thread_parts(ONE_HOUR);
+    let (stop_engine, engine_stopped) = oneshot::channel::<()>();
+    drop(stop_engine);
+
+    let ((), lines) = capture_logs(|| {
+        run_engine_thread(
+            build_runtime(),
+            future::pending::<()>(),
+            engine_stopped,
+            parts.requester.clone(),
+        );
+    });
+
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(parts.message_loop.run().is_ok());
+    assert_eq!(parts.tray_icon.closed_menu_count(), 1);
+    assert!(parts.requester.start_deadline());
+    parts.requester.finish();
+    assert!(parts.process_exit.exits().is_empty());
+}
+
+#[test]
+fn an_engine_thread_that_ends_by_itself_after_a_quit_request_logs_no_warning_and_starts_nothing_new()
+ {
+    let parts = build_engine_thread_parts(ONE_HOUR);
+    let (_stop_engine, engine_stopped) = oneshot::channel::<()>();
+
+    let ((), lines) = capture_logs(|| {
+        parts.requester.request(QuitReason::TrayIcon);
+        run_engine_thread(
+            build_runtime(),
+            async {},
+            engine_stopped,
+            parts.requester.clone(),
+        );
+    });
+
+    assert_eq!(engine_end_warnings(&lines), 0, "{lines:?}");
+    assert_eq!(parts.tray_icon.closed_menu_count(), 2);
+    parts.requester.finish();
+    assert!(parts.process_exit.exits().is_empty());
+}
+
+#[test]
+fn an_unplanned_engine_end_that_the_core_finishes_in_time_ends_no_process() {
+    let parts = build_engine_thread_parts(ONE_HOUR);
+    let (_stop_engine, engine_stopped) = oneshot::channel::<()>();
+
+    let (_, _lines) = capture_logs(|| {
+        run_engine_thread(
+            build_runtime(),
+            async {},
+            engine_stopped,
+            parts.requester.clone(),
+        );
+    });
+
+    assert!(!parts.requester.start_deadline());
+    assert!(parts.requester.time_left() <= ONE_HOUR);
+    parts.requester.finish();
+    assert!(parts.process_exit.exits().is_empty());
+}
+
+#[test]
+fn a_planned_shut_down_starts_no_quit_limit() {
+    let temp = TempDataFolder::create();
+    let running = start_simulated_core(&temp);
+    let quit_requester = running.quit_requester().clone();
+
+    running.shut_down().unwrap();
+
+    assert!(quit_requester.start_deadline());
+    quit_requester.finish();
 }

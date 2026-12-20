@@ -1,6 +1,7 @@
 // Starts the Core step by step and shuts it down again.
 
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -159,17 +160,16 @@ pub fn start_core_with_quit_deadline(
     let engine_poster = EnginePoster::new(engine.clone(), runtime.handle().clone());
     let engine_tray_icon = Arc::clone(&tray_icon);
     let (stop_engine, engine_stopped) = oneshot::channel();
-    let guard = EndMessageLoopOnDrop(quit_requester.clone());
+    let engine_quit_requester = quit_requester.clone();
     let engine_thread = std::thread::Builder::new()
         .name(ENGINE_THREAD_NAME.to_owned())
         .spawn(move || {
-            let _guard = guard;
-            runtime.block_on(async {
-                tokio::select! {
-                    () = run_engine(Engine::new(settings, engine_tray_icon), receiver) => {}
-                    _ = engine_stopped => {}
-                }
-            });
+            run_engine_thread(
+                runtime,
+                run_engine(Engine::new(settings, engine_tray_icon), receiver),
+                engine_stopped,
+                engine_quit_requester,
+            );
         })
         .map_err(|source| CoreError::EngineStart { source })?;
     let (screen_thread, simulated_screen) =
@@ -200,13 +200,41 @@ pub fn start_core_with_quit_deadline(
     })
 }
 
+/// What the Engine thread runs: `work` until it ends or `engine_stopped` resolves (a sent stop,
+/// or its sender dropped). A planned end, the stop, only ends the message loop. Any other end,
+/// `work` completing or a panic, also starts the Quit limit first, so a menu that is open cannot
+/// keep the process waiting.
+pub fn run_engine_thread(
+    runtime: tokio::runtime::Runtime,
+    work: impl Future<Output = ()>,
+    engine_stopped: oneshot::Receiver<()>,
+    quit_requester: QuitRequester,
+) {
+    let mut guard = EndMessageLoopOnDrop {
+        quit_requester,
+        is_planned: false,
+    };
+    guard.is_planned = runtime.block_on(async {
+        tokio::select! {
+            () = work => false,
+            _ = engine_stopped => true,
+        }
+    });
+}
+
 /// However the Engine thread ends, a panic included, the main thread must not keep waiting, and
-/// a menu that is open must not hold it.
-struct EndMessageLoopOnDrop(QuitRequester);
+/// a menu that is open must not hold it. An end that was not planned starts the Quit limit too.
+struct EndMessageLoopOnDrop {
+    quit_requester: QuitRequester,
+    is_planned: bool,
+}
 
 impl Drop for EndMessageLoopOnDrop {
     fn drop(&mut self) {
-        self.0.end_message_loop();
+        if !self.is_planned && self.quit_requester.start_deadline() {
+            warn!("the engine thread ended by itself; the core quits");
+        }
+        self.quit_requester.end_message_loop();
     }
 }
 

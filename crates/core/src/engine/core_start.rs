@@ -215,9 +215,12 @@ pub fn run_engine_thread(
         is_planned: false,
     };
     guard.is_planned = runtime.block_on(async {
+        // Biased: the stop is checked first, so a planned stop that arrives together with the
+        // end of the work is never counted as an unplanned end.
         tokio::select! {
-            () = work => false,
+            biased;
             _ = engine_stopped => true,
+            () = work => false,
         }
     });
 }

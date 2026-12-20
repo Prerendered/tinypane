@@ -56,8 +56,9 @@ bash scripts/dev.sh core --at 1 port-busy --at 1 replug SIM2 --at 4 port-free --
 ```
 
 After every run on the Simulated screen the last line on stderr holds the pixel byte count and the
-protocol violation count. Quit from the Tray icon prints it too; Ctrl+C ends the Core at once
-without it.
+protocol violation count. Quit from the Tray icon prints it too; Ctrl+C and the end of the Quit
+time limit end the Core at once without it. An action due while the Core is quitting still runs,
+so a `picture` then may show the dark Screen.
 
 Quit from the Tray icon ends it with the Screen dark. Ending the process any other way leaves the
 last picture on the Screen.

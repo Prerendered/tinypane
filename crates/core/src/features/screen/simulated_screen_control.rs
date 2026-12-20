@@ -111,6 +111,35 @@ pub fn perform_screen_actions(
 ) -> Result<(), ScreenControlError> {
     let mut sorted: Vec<&ScheduledScreenAction> = actions.iter().collect();
     sorted.sort_by_key(|scheduled| scheduled.due_after);
+    let mut dropped_action_count = sorted.len();
+    let result = perform_sorted_actions(
+        &sorted,
+        &mut dropped_action_count,
+        simulated_screen,
+        screen,
+        send_power_event,
+        stop_core,
+        core_ended,
+    );
+    if dropped_action_count > 0 {
+        info!(
+            dropped_action_count,
+            "simulated screen actions were not performed"
+        );
+    }
+    result
+}
+
+/// `remaining` counts the actions neither done nor failed, kept current for the caller.
+fn perform_sorted_actions(
+    sorted: &[&ScheduledScreenAction],
+    remaining: &mut usize,
+    simulated_screen: &SimulatedScreen,
+    screen: &ScreenHandle,
+    send_power_event: impl Fn(PowerEvent),
+    stop_core: impl Fn(),
+    core_ended: &Receiver<()>,
+) -> Result<(), ScreenControlError> {
     let started_at = Instant::now();
     for scheduled in sorted {
         // Comparing durations, never adding one to an Instant: a huge value would panic.
@@ -121,6 +150,7 @@ pub fn perform_screen_actions(
         ) {
             return Ok(());
         }
+        *remaining -= 1;
         match &scheduled.action {
             SimulatedScreenAction::SavePicture { path } => {
                 save_picture(path, simulated_screen, screen)?;
@@ -179,9 +209,14 @@ fn log_performed_action(action: &SimulatedScreenAction, simulated_screen: &Simul
 /// The counts a developer checks after a run.
 pub fn format_simulated_screen_report(simulated_screen: &SimulatedScreen) -> String {
     let mut report = format!(
-        "simulated screen: {} pixel bytes received, {} protocol violations",
+        "simulated screen: {} pixel bytes received, {} protocol violation{}",
         simulated_screen.pixel_bytes_received(),
-        simulated_screen.protocol_violations()
+        simulated_screen.protocol_violations(),
+        if simulated_screen.protocol_violations() == 1 {
+            ""
+        } else {
+            "s"
+        }
     );
     if let Some(violation) = simulated_screen.last_protocol_violation() {
         report.push_str(&format!(" (last: {violation})"));

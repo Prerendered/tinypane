@@ -798,3 +798,181 @@ fn the_report_with_a_violation_counts_it_and_ends_with_the_last_one_on_the_same_
     assert!(report.contains('7'), "{report}");
     assert!(!report.contains('\n') && !report.contains('\r'), "{report}");
 }
+
+fn report_after_one_violation() -> String {
+    let screen = SimulatedScreen::new();
+    let mut transport = screen.connect().ok().unwrap();
+    let (_, _) = capture_logs(|| transport.write_packet(&[0; 7]).unwrap());
+    assert_eq!(screen.protocol_violations(), 1);
+    format_simulated_screen_report(&screen)
+}
+
+#[test]
+fn exactly_one_protocol_violation_is_counted_in_the_singular() {
+    let report = report_after_one_violation();
+
+    assert!(
+        report.starts_with("simulated screen: 0 pixel bytes received, 1 protocol violation "),
+        "{report}"
+    );
+    assert!(!report.contains("1 protocol violations"), "{report}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Actions that were not performed
+
+const DROPPED_FIELD: &str = " dropped_action_count=";
+
+impl Performed {
+    /// The INFO lines that report dropped actions.
+    fn dropped_lines(&self) -> Vec<&String> {
+        self.logs
+            .iter()
+            .filter(|line| line.starts_with("INFO") && line.contains("dropped_action_count"))
+            .collect()
+    }
+
+    fn assert_dropped(&self, expected: usize) {
+        let lines = self.dropped_lines();
+        assert_eq!(lines.len(), 1, "{:?}", self.logs);
+        assert!(
+            lines[0].contains(&format!("{DROPPED_FIELD}{expected}"))
+                && !lines[0].contains(&format!("{DROPPED_FIELD}{expected}0")),
+            "{}",
+            lines[0]
+        );
+    }
+
+    fn assert_nothing_dropped(&self) {
+        assert!(
+            self.dropped_lines().is_empty(),
+            "{:?}",
+            self.dropped_lines()
+        );
+    }
+}
+
+#[test]
+fn a_core_that_ended_before_any_action_logs_the_number_of_dropped_actions_once() {
+    let harness = start_idle_core();
+    let (sender, core_ended) = mpsc::channel::<()>();
+    drop(sender);
+    let actions = [
+        at_zero(SimulatedScreenAction::Unplug),
+        schedule(ONE_HOUR, SimulatedScreenAction::FreePort),
+        schedule(ONE_HOUR, SimulatedScreenAction::StopCore),
+    ];
+
+    let performed = perform_with(&harness, &actions, |_event| {}, &core_ended);
+
+    assert!(performed.result.is_ok());
+    performed.assert_dropped(3);
+}
+
+#[test]
+fn a_core_that_ends_after_some_actions_counts_only_the_ones_left() {
+    let harness = start_idle_core();
+    let screen = harness.simulated_screen().clone();
+    let (sender, core_ended) = mpsc::channel::<()>();
+    // Ends the Core once the first action is seen to be done, however slow the machine is.
+    let ender = thread::spawn(move || {
+        let limit = Instant::now() + IDLE_LIMIT;
+        while screen.is_port_open() {
+            assert!(Instant::now() < limit, "the unplug never came");
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(sender);
+    });
+    let actions = [
+        at_zero(SimulatedScreenAction::Unplug),
+        schedule(ONE_HOUR, SimulatedScreenAction::FreePort),
+        schedule(ONE_HOUR, SimulatedScreenAction::OccupyPort),
+    ];
+
+    let performed = perform_with(&harness, &actions, |_event| {}, &core_ended);
+
+    ender.join().unwrap();
+    assert!(performed.result.is_ok());
+    assert_eq!(performed.actions(), ["Unplug"]);
+    performed.assert_dropped(2);
+}
+
+#[test]
+fn the_actions_after_stop_are_counted_as_dropped_in_one_line() {
+    let harness = start_idle_core();
+    let actions = [
+        at_zero(SimulatedScreenAction::StopCore),
+        at_zero(SimulatedScreenAction::Unplug),
+        at_zero(SimulatedScreenAction::StopCore),
+    ];
+
+    let performed = perform_with_the_core(&harness, &actions);
+
+    assert!(performed.result.is_ok());
+    assert_eq!(performed.stop_count, 1);
+    performed.assert_dropped(2);
+}
+
+#[test]
+fn a_stop_that_is_the_last_action_drops_nothing() {
+    let harness = start_idle_core();
+    let actions = [
+        at_zero(SimulatedScreenAction::Unplug),
+        at_zero(SimulatedScreenAction::StopCore),
+    ];
+
+    let performed = perform_with_the_core(&harness, &actions);
+
+    assert!(performed.result.is_ok());
+    performed.assert_nothing_dropped();
+}
+
+#[test]
+fn actions_that_all_ran_and_no_actions_drop_nothing() {
+    let harness = start_idle_core();
+
+    let ran = perform_with_the_core(
+        &harness,
+        &[
+            at_zero(SimulatedScreenAction::FreePort),
+            at_zero(SimulatedScreenAction::OccupyPort),
+        ],
+    );
+    let none = perform_with_the_core(&harness, &[]);
+
+    assert!(ran.result.is_ok() && none.result.is_ok());
+    ran.assert_nothing_dropped();
+    none.assert_nothing_dropped();
+}
+
+#[test]
+fn a_failed_action_is_not_dropped_but_the_ones_after_it_are() {
+    let harness = start_idle_core();
+    let folder = TempDataFolder::create();
+    let path = folder.path().join("missing folder").join("picture.png");
+    let actions = [
+        save_picture(&path),
+        at_zero(SimulatedScreenAction::Unplug),
+        at_zero(SimulatedScreenAction::StopCore),
+    ];
+
+    let performed = perform_with_the_core(&harness, &actions);
+
+    assert!(matches!(
+        performed.result,
+        Err(ScreenControlError::SavePicture { .. })
+    ));
+    performed.assert_dropped(2);
+}
+
+#[test]
+fn a_failed_action_that_is_the_last_one_drops_nothing() {
+    let harness = start_idle_core();
+    let folder = TempDataFolder::create();
+    let path = folder.path().join("missing folder").join("picture.png");
+
+    let performed = perform_with_the_core(&harness, &[save_picture(&path)]);
+
+    assert!(performed.result.is_err());
+    performed.assert_nothing_dropped();
+}

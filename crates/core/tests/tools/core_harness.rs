@@ -82,6 +82,7 @@ impl CoreHarness {
             subcommand: Subcommand::RunCore,
             data_folder_path: Some(data_folder.path().join("data")),
             is_screen_simulated: true,
+            simulated_screen_actions: Vec::new(),
         };
         let mut harness = CoreHarness::start(&options).unwrap();
         harness._data_folder = Some(data_folder);

@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,12 @@ fn is_running_with_an_admin_token() -> bool {
 }
 
 fn build_command(data_folder_path: &Path) -> Command {
+    build_command_with_arguments(data_folder_path, &[])
+}
+
+fn build_command_with_arguments(data_folder_path: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new(CORE_BINARY);
+    command.args(arguments);
     command.env(DATA_FOLDER_VARIABLE, data_folder_path);
     // Set here, so no caller can start a Core on the real Screen by forgetting it.
     command.env(SCREEN_VARIABLE, SIMULATED_SCREEN_VALUE);
@@ -88,6 +93,12 @@ fn run_to_the_end_with_input(mut command: Command, input: &[u8]) -> Output {
 }
 
 fn collect_output(mut child: Child) -> Output {
+    collect_output_of(&mut child)
+}
+
+/// Like `collect_output`, but the caller keeps the `Child`: its open handle keeps Windows from
+/// giving the process id to another process while the caller still asks about it.
+fn collect_output_of(child: &mut Child) -> Output {
     let stdout_reader = read_in_background(child.stdout.take().unwrap());
     let stderr_reader = read_in_background(child.stderr.take().unwrap());
     let limit = Instant::now() + RUN_TO_THE_END_LIMIT;
@@ -120,7 +131,12 @@ fn read_in_background(mut stream: impl Read + Send + 'static) -> thread::JoinHan
 /// Starts a Core that is meant to keep running; its standard streams go nowhere, so nothing
 /// it prints can fill a pipe nobody reads.
 fn start_staying_process(data_folder_path: &Path) -> RunningProcess {
-    let mut command = build_command(data_folder_path);
+    start_process_with_arguments(data_folder_path, &[])
+}
+
+/// Like `start_staying_process`, with arguments; a Core that was given `stop` ends by itself.
+fn start_process_with_arguments(data_folder_path: &Path, arguments: &[&str]) -> RunningProcess {
+    let mut command = build_command_with_arguments(data_folder_path, arguments);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     RunningProcess {
         child: command.spawn().unwrap(),
@@ -142,6 +158,18 @@ fn assert_one_line(bytes: &[u8]) {
 
 /// Waits for the line the Core logs once it holds the instance lock and runs.
 fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mut RunningProcess) {
+    assert!(
+        wait_until_the_process_holds_the_folder_or_ends(data_folder_path, process),
+        "the first Core ended on its own"
+    );
+}
+
+/// Like `wait_until_the_process_holds_the_folder`, but false when the process ended first: a Core
+/// that was given `stop` may end before a slow PC has shown that it ran.
+fn wait_until_the_process_holds_the_folder_or_ends(
+    data_folder_path: &Path,
+    process: &mut RunningProcess,
+) -> bool {
     let log_path = data_folder_path.join(LOG_FILE_PATH);
     let limit = Instant::now() + Duration::from_secs(10);
     loop {
@@ -151,12 +179,11 @@ fn wait_until_the_process_holds_the_folder(data_folder_path: &Path, process: &mu
                 log.contains("is_screen_simulated=true"),
                 "the Core did not log that it uses the Simulated screen: {log}"
             );
-            return;
+            return true;
         }
-        assert!(
-            process.child.try_wait().unwrap().is_none(),
-            "the first Core ended on its own"
-        );
+        if process.child.try_wait().unwrap().is_some() {
+            return false;
+        }
         assert!(
             Instant::now() < limit,
             "the first Core never logged that it runs"
@@ -192,23 +219,57 @@ fn normal_token_second_core_exits_with_one_line_and_the_first_keeps_running() {
     if is_running_with_an_admin_token() {
         return;
     }
-    let temp = TempDataFolder::create();
-    let data_folder_path = temp.path().join("data");
-    let mut first = start_staying_process(&data_folder_path);
-    wait_until_the_process_holds_the_folder(&data_folder_path, &mut first);
+    // The first Core ends by itself after these seconds, so no test leaves it running; a PC too
+    // slow to show the refusal in time tries again with more.
+    for first_stop_seconds in ["3", "10", "30"] {
+        let temp = TempDataFolder::create();
+        let data_folder_path = temp.path().join("data");
+        let mut first =
+            start_process_with_arguments(&data_folder_path, &["--at", first_stop_seconds, "stop"]);
+        if !wait_until_the_process_holds_the_folder_or_ends(&data_folder_path, &mut first) {
+            continue;
+        }
 
-    // The first Core logged that it runs, so it holds the lock and the second must be refused.
-    let second = run_to_the_end(build_command(&data_folder_path));
+        // The first Core logged that it runs, so it holds the lock and the second must be refused.
+        let second = run_to_the_end(build_command_with_arguments(
+            &data_folder_path,
+            &["--at", "0", "stop"],
+        ));
 
-    assert!(!second.status.success());
-    assert_one_line(&second.stderr);
-    let stderr = String::from_utf8(second.stderr).unwrap();
-    assert!(stderr.contains("already running"), "{stderr:?}");
-    assert_eq!(second.stdout, b"");
-    assert!(
-        first.child.try_wait().unwrap().is_none(),
-        "the first Core ended"
+        if first.child.try_wait().unwrap().is_some() {
+            // The first ended before the second was refused: nothing was proven.
+            continue;
+        }
+        assert!(!second.status.success());
+        assert_one_line(&second.stderr);
+        let stderr = String::from_utf8(second.stderr).unwrap();
+        assert!(stderr.contains("already running"), "{stderr:?}");
+        assert_eq!(second.stdout, b"");
+        let first_limit =
+            Duration::from_secs(first_stop_seconds.parse::<u64>().unwrap()) + RUN_TO_THE_END_LIMIT;
+        let first_status = wait_for_the_end(&mut first.child, first_limit);
+        assert_eq!(first_status.code(), Some(0));
+        return;
+    }
+    panic!(
+        "the PC was too slow to show that the first Core keeps running while the second is refused"
     );
+}
+
+/// Waits for a process that was given `stop`; a process that does not end in time is killed by
+/// the caller's `RunningProcess` and fails the test.
+fn wait_for_the_end(child: &mut Child, limit: Duration) -> ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Core did not end within {limit:?}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -222,23 +283,87 @@ fn normal_token_a_new_core_starts_after_the_first_was_killed() {
     wait_until_the_process_holds_the_folder(&data_folder_path, &mut first);
     drop(first);
 
-    // Windows may release the lock a moment after the process died.
+    // Windows may release the lock a moment after the process died. Each new Core ends by
+    // itself, so a try that does start leaves nothing running.
     let limit = Instant::now() + RETRY_LIMIT;
-    let mut started = None;
-    while started.is_none() {
-        let mut candidate = start_staying_process(&data_folder_path);
-        thread::sleep(Duration::from_millis(500));
-        if candidate.child.try_wait().unwrap().is_none() {
-            started = Some(candidate);
-        } else {
-            assert!(
-                Instant::now() < limit,
-                "no new Core could start after the first was killed"
-            );
+    loop {
+        let output = run_to_the_end(build_command_with_arguments(
+            &data_folder_path,
+            &["--at", "0", "stop"],
+        ));
+        if output.status.code() == Some(0) {
+            return;
         }
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            stderr.contains("already running"),
+            "the new Core failed for another reason: {stderr:?}"
+        );
+        assert!(
+            Instant::now() < limit,
+            "no new Core could start after the first was killed"
+        );
+        thread::sleep(Duration::from_millis(50));
     }
+}
 
-    assert!(started.is_some());
+/// The processes whose names start with `tinypane-` and whose parent is `parent_id`: only the
+/// children of a process the test started, as the User may run a TinyPane of their own. Keep
+/// the `Child` of the parent until this returns, so its id cannot go to another process.
+fn count_child_processes_of(parent_id: u32) -> usize {
+    let script = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_id} AND Name LIKE 'tinypane-%'\").Count"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    text.parse().unwrap_or_else(|_| {
+        panic!(
+            "the process query gave no number: {text:?}, {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn normal_token_stop_ends_the_core_with_the_counts_and_leaves_no_process() {
+    if is_running_with_an_admin_token() {
+        return;
+    }
+    let temp = TempDataFolder::create();
+    let data_folder_path = temp.path().join("data");
+    let picture_path = temp.path().join("a.png");
+    let mut command = build_command_with_arguments(
+        &data_folder_path,
+        &[
+            "--at",
+            "0",
+            "picture",
+            picture_path.to_str().unwrap(),
+            "--at",
+            "1",
+            "stop",
+        ],
+    );
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+
+    let output = collect_output_of(&mut child);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let last_line = stderr.lines().last().unwrap();
+    assert!(
+        last_line.starts_with("simulated screen: ")
+            && last_line.ends_with(", 0 protocol violations"),
+        "{stderr:?}"
+    );
+    assert!(fs::metadata(&picture_path).unwrap().len() > 0);
+    assert_eq!(count_child_processes_of(child.id()), 0);
 }
 
 #[test]
